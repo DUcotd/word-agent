@@ -77,7 +77,7 @@ export const enUS: Record<MessageKey, string> = {
 
   "chat.placeholder": "Describe what you want to do with the document…",
   "chat.send": "Send",
-  "chat.sendHint": "Ctrl+Enter to send, Enter for a new line",
+  "chat.sendHint": "Enter to send, Ctrl+Enter for a new line",
   "chat.stop": "Stop",
   "chat.regenerate": "Regenerate",
   "chat.copy": "Copy",

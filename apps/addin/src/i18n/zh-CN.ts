@@ -76,7 +76,7 @@ export const zhCN = {
 
   "chat.placeholder": "描述你想对文档做什么…",
   "chat.send": "发送",
-  "chat.sendHint": "Ctrl+Enter 发送，Enter 换行",
+  "chat.sendHint": "Enter 发送，Ctrl+Enter 换行",
   "chat.stop": "停止",
   "chat.regenerate": "重新生成",
   "chat.copy": "复制",

@@ -71,6 +71,8 @@ const STATE_LABEL: Record<TransactionState, string> = {
 
 export interface OperationLogProps {
   entries: OperationLogEntry[];
+  /** 是否显示组件自己的「操作记录」标题；外层折叠栏用 summary 时可关掉。 */
+  showTitle?: boolean;
   /** 当前 Word 是否支持 Document.undo/redo（WordApiDesktop 1.4）。 */
   undoAvailable: boolean;
   onUndo?: (txId: string) => void;
@@ -97,6 +99,7 @@ export interface OperationLogProps {
  */
 export function OperationLog({
   entries,
+  showTitle = true,
   undoAvailable,
   onUndo,
   onRedo,
@@ -192,7 +195,7 @@ export function OperationLog({
   if (entries.length === 0) return <div className={styles.empty}>{t("log.empty")}</div>;
   return (
     <div className={styles.root}>
-      <span className={styles.title}>{t("log.title")}</span>
+      {showTitle && <span className={styles.title}>{t("log.title")}</span>}
       {entries.map((entry) => (
         <div key={entry.txId} className={styles.row}>
           <span className={styles.tx}>{entry.txId.slice(0, 10)}</span>

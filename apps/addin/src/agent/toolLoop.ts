@@ -119,7 +119,7 @@ export interface ToolLoopDeps {
    * 返回 true 表示放行；返回字符串表示拒绝理由（直接展示给用户）。
    */
   guardDirectWrite?(call: ToolCall): Promise<true | string>;
-  /** 最大工具轮数，默认 8。 */
+  /** 最大工具轮数，默认 64（不再用 8 轮卡住长任务）。 */
   maxRounds?: number;
   /** 取消信号。 */
   signal?: AbortSignal;
@@ -148,7 +148,7 @@ export async function* runToolLoop(
   input: { messages: ChatMessage[]; mode: LoopMode },
   deps: ToolLoopDeps,
 ): AsyncGenerator<LoopEvent, void, undefined> {
-  const maxRounds = deps.maxRounds ?? 8;
+  const maxRounds = deps.maxRounds ?? 64;
   const messages: ChatMessage[] = [...input.messages];
   const plannedCalls: ToolCall[] = [];
   let planIntent = "";

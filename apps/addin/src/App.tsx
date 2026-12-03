@@ -1,5 +1,5 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
-import { Badge, MessageBar, MessageBarBody, Tab, TabList, makeStyles, tokens } from "@fluentui/react-components";
+import { Badge, Button, MessageBar, MessageBarBody, Tab, TabList, makeStyles, tokens } from "@fluentui/react-components";
 import type { OfficeHostInfo } from "./office/host.js";
 import { ChatPanel } from "./ui/ChatPanel.js";
 import { SettingsPanel } from "./ui/SettingsPanel.js";
@@ -62,6 +62,14 @@ const useStyles = makeStyles({
   meta: { fontSize: "11px", opacity: 0.65 },
   body: { flex: 1, minHeight: 0, overflowY: "auto", padding: "8px" },
   /*
+   * 对话页必须固定为一屏：外层 body 不允许滚动，消息列表自己滚。
+   * 之前 body 是 overflowY:auto + ChatPanel height:100%，两者叠加出 8px 的
+   * 外层滚动条，底部的输入框和审批卡片会被带着走/裁掉一半。
+   */
+  bodyChat: { flex: 1, minHeight: 0, overflow: "hidden", padding: "8px", display: "flex", flexDirection: "column" },
+  operationDetails: { flexShrink: 0, maxHeight: "28%", overflowY: "auto", borderTop: `1px solid ${tokens.colorNeutralStroke2}`, paddingTop: "4px" },
+  operationSummary: { cursor: "pointer", fontSize: "11px", opacity: 0.8, userSelect: "none" },
+  /*
    * 横幅必须能换行。
    *
    * MessageBar 的正文默认不换行，而我们的文案（索引降级、错误建议）
@@ -69,7 +77,9 @@ const useStyles = makeStyles({
    * 正好丢掉"该怎么办"那一半。
    */
   banner: { margin: "0 8px", minWidth: 0 },
-  bannerBody: { wordBreak: "break-word", overflowWrap: "anywhere", whiteSpace: "normal", lineHeight: 1.5 },
+  bannerBody: { wordBreak: "break-word", overflowWrap: "anywhere", whiteSpace: "normal", lineHeight: 1.5, display: "flex", alignItems: "flex-start", gap: "6px" },
+  bannerText: { flex: 1, minWidth: 0 },
+  bannerClose: { flexShrink: 0 },
   loading: { padding: "16px", fontSize: "12px", opacity: 0.7 },
 });
 
@@ -108,7 +118,6 @@ async function withStage<T>(stage: string, run: () => Promise<T>): Promise<T> {
 function indexFromParagraphs(
   analysis: DocumentXmlAnalysis,
   session: Parameters<typeof readDocumentSnapshot>[0]["session"],
-  degradedNotice: string,
 ) {
   const paragraphs = analysis.paragraphs;
   const version = Date.parse(session.lastValidatedAt) || 0;
@@ -228,7 +237,11 @@ function indexFromParagraphs(
     });
   }
 
-  const warnings = [degradedNotice];
+  /*
+   * 降级说明由 readSnapshotWithFallback 统一追加一次。
+   * 这里不要再塞一份：两条一模一样的提示会在界面上显示两遍。
+   */
+  const warnings: string[] = [];
   const truncation = paragraphLimitWarning(paragraphs.length, nodes.length);
   if (truncation) warnings.push(truncation);
 
@@ -277,7 +290,7 @@ function indexFromParagraphs(
  */
 async function indexFromOoxml(session: Parameters<typeof readDocumentSnapshot>[0]["session"]) {
   const xml = await getBodyOoxml();
-  return indexFromParagraphs(analyzeDocumentXml(xml), session, t("banner.indexDegradedOoxml"));
+  return indexFromParagraphs(analyzeDocumentXml(xml), session);
 }
 
 /**
@@ -292,7 +305,7 @@ async function indexFromOoxml(session: Parameters<typeof readDocumentSnapshot>[0
  */
 async function indexFromDocxFile(session: Parameters<typeof readDocumentSnapshot>[0]["session"]) {
   const xml = await readMainDocumentXml();
-  return indexFromParagraphs(analyzeDocumentXml(xml), session, t("banner.indexDegradedDocx"));
+  return indexFromParagraphs(analyzeDocumentXml(xml), session);
 }
 
 /**
@@ -702,13 +715,30 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
     [host, styles.header, styles.meta, styles.title],
   );
 
+  /*
+   * 同一条降级说明只展示一次。即使上层某条路径重复追加了警告，
+   * 界面也不应该把同一句话渲染成两个问题。
+   */
+  const snapshotWarnings = [...new Set(state.snapshotWarnings)];
+
   return (
     <div className={styles.root}>
       {header}
       {state.banner && (
         <div className={styles.banner}>
           <MessageBar intent={state.banner.kind === "error" ? "error" : state.banner.kind === "warning" ? "warning" : "info"}>
-            <MessageBarBody className={styles.bannerBody}>{state.banner.message}</MessageBarBody>
+            <MessageBarBody className={styles.bannerBody}>
+              <span className={styles.bannerText}>{state.banner.message}</span>
+              <Button
+                className={styles.bannerClose}
+                appearance="transparent"
+                size="small"
+                aria-label={t("common.close")}
+                onClick={() => dispatch({ type: "banner/set", banner: null })}
+              >
+                ×
+              </Button>
+            </MessageBarBody>
           </MessageBar>
         </div>
       )}
@@ -719,12 +749,12 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
         **用户必须知道才能正确判断 AI 行为**的信息。
         静默丢弃比不收集更糟：收集了却不用，等于给了自己一个错觉。
       */}
-      {state.snapshotWarnings.length > 0 && (
+      {snapshotWarnings.length > 0 && (
         <div className={styles.banner}>
           <MessageBar intent="warning">
             <MessageBarBody className={styles.bannerBody}>
-              {state.snapshotWarnings.slice(0, 2).join("；")}
-              {state.snapshotWarnings.length > 2 ? t("banner.moreWarnings", { n: state.snapshotWarnings.length - 2 }) : ""}
+              {snapshotWarnings.slice(0, 2).join("；")}
+              {snapshotWarnings.length > 2 ? t("banner.moreWarnings", { n: snapshotWarnings.length - 2 }) : ""}
             </MessageBarBody>
           </MessageBar>
         </div>
@@ -736,7 +766,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
         <Tab value="diagnostics">{t("app.tab.diagnostics")}</Tab>
         <Tab value="settings">{t("app.tab.settings")}</Tab>
       </TabList>
-      <div className={styles.body}>
+      <div className={tab === "chat" ? styles.bodyChat : styles.body}>
         {tab === "chat" && (
           <>
             <ChatPanel
@@ -746,12 +776,20 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
               onBeforeSend={ensureFreshIndex}
               onOpenSettings={() => setTab("settings")}
             />
-            <OperationLog
-              entries={state.operationLog}
-              undoAvailable={undoAvailable}
-              onAfterUndoRedo={() => void handleAfterUndoRedo()}
-              onAfterRestore={() => void handleAfterRestore()}
-            />
+            {state.operationLog.length > 0 && (
+              <details className={styles.operationDetails}>
+                <summary className={styles.operationSummary}>
+                  {t("log.title")}（{state.operationLog.length}）
+                </summary>
+                <OperationLog
+                  entries={state.operationLog}
+                  showTitle={false}
+                  undoAvailable={undoAvailable}
+                  onAfterUndoRedo={() => void handleAfterUndoRedo()}
+                  onAfterRestore={() => void handleAfterRestore()}
+                />
+              </details>
+            )}
           </>
         )}
         {tab === "map" && (

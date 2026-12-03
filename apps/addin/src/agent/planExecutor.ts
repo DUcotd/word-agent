@@ -585,6 +585,14 @@ async function executeOperation(
    * 往 arguments 里塞字段会让哈希变化，isPlanStillApproved 立刻判定"计划被篡改"，
    * 试运行永远走不通。所以只在调用这一层注入。
    */
-  const args = dryRun ? { ...operation.arguments, dryRun: true } : operation.arguments;
+  /*
+   * dryRun 是执行控制项，绝不能从计划参数里继承。
+   *
+   * 旧计划或模型生成的计划可能带 dryRun:true；如果这里不剔除，
+   * 用户点「批准并执行」得到的是一次静默试运行：界面报成功，文档没有变化，
+   * 操作记录还会显示一条实际不存在的写入。只有显式 options.dryRun 才注入 true。
+   */
+  const { dryRun: _ignored, ...argsWithoutDryRun } = operation.arguments;
+  const args = dryRun ? { ...argsWithoutDryRun, dryRun: true } : argsWithoutDryRun;
   return executeTool(operation.tool, args, ctx, spec ?? undefined);
 }

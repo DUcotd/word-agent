@@ -19,13 +19,13 @@
 import { formatInjectionWarning, scanForInjection, type InjectionScanResult } from "@word-agent/intel";
 
 /** 单次工具结果的字符预算。 */
-export const TOOL_RESULT_BUDGET_CHARS = 6000;
+export const TOOL_RESULT_BUDGET_CHARS = 20000;
 
 /** 数组型结果最多保留多少条。 */
 const MAX_ARRAY_ITEMS = 40;
 
 /** 单个字符串字段最长保留多少字符。 */
-const MAX_STRING_CHARS = 800;
+const MAX_STRING_CHARS = 2000;
 
 /** 裁剪结果的元信息，供 UI 与模型判断"看到的是不是全部"。 */
 export interface TruncationInfo {

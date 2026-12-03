@@ -118,7 +118,7 @@ export function createAgentDeps(options: AgentRunOptions): ToolLoopDeps {
   return {
     specs,
     exposedTools: selectTools({ mode: options.mode, capabilities: options.capabilities }),
-    maxRounds: options.maxRounds ?? 8,
+    maxRounds: options.maxRounds ?? 64,
     signal: options.signal,
     isWithinScope: options.isWithinScope,
 

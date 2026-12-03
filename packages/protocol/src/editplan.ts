@@ -110,8 +110,8 @@ export interface EditPlan {
 }
 
 export const DEFAULT_BUDGET: TaskBudget = {
-  maxToolCalls: 24,
-  maxTokens: 120_000,
+  maxToolCalls: 100,
+  maxTokens: 200_000,
   maxDurationMs: 15 * 60_000,
   maxChangedNodes: 500,
 };

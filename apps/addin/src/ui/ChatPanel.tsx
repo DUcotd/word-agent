@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Button, Spinner, Textarea, Tooltip, makeStyles, tokens } from "@fluentui/react-components";
+import { ArrowUp24Filled } from "@fluentui/react-icons";
 import type { StreamEvent } from "@word-agent/protocol";
 import { t } from "../i18n/index.js";
 import { renderMarkdown, htmlToPlainText } from "./markdown.js";
@@ -23,7 +24,7 @@ import { ToolTrace } from "./ToolTrace.js";
 import type { RunMode } from "../state/settings.js";
 
 const useStyles = makeStyles({
-  root: { display: "flex", flexDirection: "column", gap: "8px", minHeight: 0, height: "100%" },
+  root: { display: "flex", flexDirection: "column", gap: "8px", minHeight: 0, flex: "1 1 auto", overflow: "hidden" },
   modeRow: { display: "flex", gap: "6px", flexWrap: "wrap", alignItems: "center" },
   list: { flex: 1, minHeight: 0, overflowY: "auto", display: "flex", flexDirection: "column", gap: "10px", paddingRight: "2px" },
   user: {
@@ -48,6 +49,10 @@ const useStyles = makeStyles({
   markdown: { lineHeight: 1.6, "& pre": { overflowX: "auto", fontSize: "12px", background: tokens.colorNeutralBackground3, padding: "8px", borderRadius: "6px" }, "& code": { fontSize: "12px" }, "& table": { borderCollapse: "collapse", width: "100%", fontSize: "12px" }, "& td, & th": { border: `1px solid ${tokens.colorNeutralStroke2}`, padding: "2px 4px" } },
   actions: { display: "flex", gap: "4px", marginTop: "4px", flexWrap: "wrap" },
   composer: { display: "flex", flexDirection: "column", gap: "6px" },
+  planDock: { flexShrink: 0, maxHeight: "55%", overflowY: "auto", marginBottom: "4px" },
+  inputRow: { display: "flex", gap: "6px", alignItems: "flex-end" },
+  textarea: { flex: 1, minWidth: 0 },
+  sendButton: { flexShrink: 0 },
   hint: { fontSize: "11px", color: tokens.colorNeutralForeground3 },
   error: { color: tokens.colorPaletteRedForeground1, fontSize: "12px" },
   errorHint: { color: tokens.colorNeutralForeground2, fontSize: "11px", marginTop: "4px", lineHeight: 1.5 },
@@ -256,7 +261,7 @@ export function ChatPanel({
   useEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
-  }, [state.chat]);
+  }, [state.chat, state.toolTrace]);
 
   useEffect(() => () => abortRef.current?.abort(), []);
 
@@ -264,6 +269,9 @@ export function ChatPanel({
     async (text: string, regenerateOf?: string) => {
       const trimmed = text.trim();
       if (trimmed.length === 0 || state.busy) return;
+
+      // 新一轮操作开始，上一轮遗留的提示条（例如工具轮数上限）自动清掉。
+      dispatch({ type: "banner/set", banner: null });
 
       const userId = `u_${Date.now()}`;
       const assistantId = `a_${Date.now() + 1}`;
@@ -756,7 +764,17 @@ export function ChatPanel({
             </React.Fragment>
           );
         })}
-        {state.pendingPlan && (
+        {/*
+          没有归属气泡的调用（历史会话载入、或本轮还没产生任何气泡）兜底放在末尾。
+          丢掉它们等于把"AI 做过什么"从界面上抹掉。
+        */}
+        {state.toolTrace.some((trace) => !trace.bubbleId) && (
+          <ToolTrace entries={state.toolTrace.filter((trace) => !trace.bubbleId)} />
+        )}
+      </div>
+
+      {state.pendingPlan && (
+        <div className={styles.planDock}>
           <EditPlanCard
             plan={state.pendingPlan}
             scopeActive={scopeGranted}
@@ -772,46 +790,63 @@ export function ChatPanel({
             onAfterUndo={() => void onAfterUndo?.()}
             onDocumentChanged={() => onDocumentChanged?.()}
           />
-        )}
-        {/*
-          没有归属气泡的调用（历史会话载入、或本轮还没产生任何气泡）兜底放在末尾。
-          丢掉它们等于把"AI 做过什么"从界面上抹掉。
-        */}
-        {state.toolTrace.some((trace) => !trace.bubbleId) && (
-          <ToolTrace entries={state.toolTrace.filter((trace) => !trace.bubbleId)} />
-        )}
-      </div>
+        </div>
+      )}
 
       <div className={styles.composer}>
-        <Textarea
-          value={draft}
-          onChange={(_, data) => setDraft(data.value)}
-          placeholder={t("chat.placeholder")}
-          rows={3}
-          resize="vertical"
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-              event.preventDefault();
-              submit();
-            }
-          }}
-        />
-        {/*
-          必须把快捷键写出来。
-          默认 Enter 是换行（写文档场景经常要多行提示词），
-          但用户不知道要按 Ctrl+Enter 时，只会觉得"输入了没反应"。
-        */}
-        <div className={styles.hint}>{t("chat.sendHint")}</div>
-        <div className={styles.actions}>
-          <Button appearance="primary" onClick={submit} disabled={state.busy || draft.trim().length === 0}>
-            {t("chat.send")}
-          </Button>
-          {streamingId !== null && (
+        <div className={styles.inputRow}>
+          <Textarea
+            className={styles.textarea}
+            value={draft}
+            onChange={(_, data) => setDraft(data.value)}
+            placeholder={t("chat.placeholder")}
+            rows={3}
+            resize="vertical"
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+              /*
+               * Enter 发送，Ctrl+Enter 换行。
+               *
+               * Ctrl+Enter 在 textarea 里不一定会插入换行，因此这里手动插入，
+               * 并把光标放到换行后的位置；Shift+Enter 保留浏览器默认换行。
+               */
+              if (event.ctrlKey || event.metaKey) {
+                event.preventDefault();
+                const target = event.currentTarget;
+                const start = target.selectionStart ?? draft.length;
+                const end = target.selectionEnd ?? start;
+                setDraft((current) => `${current.slice(0, start)}\n${current.slice(end)}`);
+                requestAnimationFrame(() => {
+                  target.selectionStart = target.selectionEnd = start + 1;
+                });
+                return;
+              }
+              if (!event.shiftKey) {
+                event.preventDefault();
+                submit();
+              }
+            }}
+          />
+          <Tooltip content={t("chat.sendHint")} relationship="description">
+            <Button
+              className={styles.sendButton}
+              appearance="primary"
+              shape="circular"
+              size="large"
+              icon={<ArrowUp24Filled />}
+              aria-label={t("chat.send")}
+              onClick={submit}
+              disabled={state.busy || draft.trim().length === 0}
+            />
+          </Tooltip>
+        </div>
+        {streamingId !== null && (
+          <div className={styles.actions}>
             <Button appearance="secondary" onClick={stop}>
               {t("chat.stop")}
             </Button>
-          )}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

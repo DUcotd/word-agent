@@ -24,12 +24,18 @@ import { appendOperation } from "../state/sessionStore.js";
 import type { ToolExecutionContext } from "../agent/toolExecutor.js";
 
 const useStyles = makeStyles({
-  card: { display: "flex", flexDirection: "column", gap: "6px", padding: "10px" },
+  /*
+   * 计划卡限制在一个可视区域内：标题和操作按钮固定，真正长的操作清单/对照在中间滚动。
+   * 否则用户点了「批准并执行」后，焦点会把底部按钮滚进视野，卡片顶部反而被裁掉。
+   */
+  card: { display: "flex", flexDirection: "column", gap: "6px", padding: "10px", maxHeight: "52vh", minHeight: 0, overflow: "hidden", boxSizing: "border-box" },
+  headerRow: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", flexShrink: 0 },
+  scrollBody: { display: "flex", flexDirection: "column", gap: "6px", minHeight: 0, overflowY: "auto", overflowX: "hidden", paddingRight: "2px" },
   row: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap" },
   label: { fontSize: "11px", opacity: 0.7, minWidth: "56px" },
   value: { fontSize: "12px", wordBreak: "break-word" },
   ops: { display: "flex", flexDirection: "column", gap: "4px", margin: 0, paddingLeft: "18px", fontSize: "12px" },
-  actions: { display: "flex", gap: "6px", flexWrap: "wrap" },
+  actions: { display: "flex", gap: "6px", flexWrap: "wrap", flexShrink: 0, position: "sticky", bottom: 0, background: tokens.colorNeutralBackground1, paddingTop: "6px", zIndex: 1 },
   hint: { fontSize: "11px", opacity: 0.7 },
   result: { marginTop: "4px" },
   verifyFailed: { marginTop: "6px", fontSize: "12px", color: tokens.colorPaletteRedForeground1, lineHeight: 1.6 },
@@ -149,6 +155,8 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
     dispatch({ type: "plan/execution", patch: { status: "running" } });
     try {
       const authorized = approvePlan(plan);
+      // 批准/试运行开始后，上一轮遗留的提示条不再占位置。
+      dispatch({ type: "banner/set", banner: null });
       dispatch({ type: "plan/approve", planHash: authorized.planHash });
 
       const ctx: ToolExecutionContext = {
@@ -367,7 +375,7 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
 
   return (
     <Card className={styles.card} appearance="outline">
-      <div className={styles.row}>
+      <div className={styles.headerRow}>
         <Text weight="semibold" size={200}>
           {t("plan.title")}
         </Text>
@@ -376,10 +384,20 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
         </Badge>
         {/* 协议里是英文枚举（proposed / rolled_back…），用户看的是中文。 */}
         <Badge appearance="outline">{t(`planStatus.${plan.status}` as never)}</Badge>
+        <Button
+          size="small"
+          appearance="transparent"
+          aria-label={t("common.close")}
+          disabled={executing}
+          onClick={() => dispatch({ type: "plan/clear" })}
+        >
+          ×
+        </Button>
       </div>
 
-      <div className={styles.row}>
-        <span className={styles.label}>{t("plan.intent")}</span>
+      <div className={styles.scrollBody}>
+        <div className={styles.row}>
+          <span className={styles.label}>{t("plan.intent")}</span>
         <span className={styles.value}>{plan.intent}</span>
       </div>
 
@@ -412,6 +430,8 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
           <DiffView before={beforeAfter.before} after={beforeAfter.after} />
         </>
       )}
+
+      </div>
 
       <div className={styles.actions}>
         <Button

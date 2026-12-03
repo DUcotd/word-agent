@@ -436,17 +436,14 @@ export async function readDocumentSnapshot(options: ReadSnapshotOptions): Promis
     const body = doc.body;
     const paragraphsCollection = body.paragraphs;
     paragraphsCollection.load("items");
-    const tablesCollection = doc.tables;
-    tablesCollection.load("items");
-    const fieldsCollection = doc.fields;
-    const bookmarksCollection = doc.bookmarks;
-    const sectionsCollection = doc.sections;
-    const stylesCollection = doc.styles;
-    if (options.includeFields !== false) fieldsCollection.load("items");
-    if (options.includeBookmarks !== false) bookmarksCollection.load("items");
-    if (options.includeSections !== false) sectionsCollection.load("items");
-    if (options.includeStyles !== false) stylesCollection.load("items");
-    if (options.includeTables !== false) tablesCollection.load("items");
+    /*
+     * 只先把段落这一项拉回来。
+     *
+     * 旧实现把 paragraphs / tables / fields / bookmarks / sections / styles 六个集合
+     * 放进同一次 sync：只要其中任意一个集合在某个文档上抛 GeneralException，
+     * 整个快照就失败，最后统一掉到正文 XML。更糟的是"最小快照"虽然传了
+     * includeTables:false，却仍然 load 了 tables 集合，所谓降级根本没有降级。
+     */
     await context.sync();
 
     const allParagraphs = paragraphsCollection.items;
@@ -466,11 +463,77 @@ export async function readDocumentSnapshot(options: ReadSnapshotOptions): Promis
     if (truncationWarning) warnings.push(truncationWarning);
 
     const paragraphData = await readParagraphs(context, limited, batchSize, warnings, options.onProgress);
-    const tableData = options.includeTables === false ? [] : await readTables(context, tablesCollection.items, warnings);
-    const fieldData = options.includeFields === false ? [] : await readFields(context, fieldsCollection.items, warnings);
-    const bookmarkData = options.includeBookmarks === false ? [] : await readBookmarks(context, bookmarksCollection.items, warnings);
-    const sectionData = options.includeSections === false ? [] : await readSections(context, sectionsCollection.items, warnings);
-    const styleData = options.includeStyles === false ? [] : await readStyles(context, stylesCollection.items, warnings);
+
+    /*
+     * 可选集合逐个加载。任何一个集合失败只影响它自己，并在 warnings 里留下具体原因；
+     * 不能再让某一个集合的异常把整篇段落索引一起拖进 XML 兜底。
+     */
+    let tableData: Awaited<ReturnType<typeof readTables>> = [];
+    if (options.includeTables !== false) {
+      try {
+        const tablesCollection = doc.tables;
+        tablesCollection.load("items");
+        await context.sync();
+        tableData = await readTables(context, tablesCollection.items, warnings);
+      } catch (error) {
+        warnings.push(`表格集合读取失败：${normalizeOfficeError(error).message}`);
+      }
+    }
+
+    let fieldData: Awaited<ReturnType<typeof readFields>> = [];
+    if (options.includeFields !== false) {
+      try {
+        const fieldsCollection = doc.fields;
+        fieldsCollection.load("items");
+        await context.sync();
+        fieldData = await readFields(context, fieldsCollection.items, warnings);
+      } catch (error) {
+        warnings.push(`域集合读取失败：${normalizeOfficeError(error).message}`);
+      }
+    }
+
+    let bookmarkData: Awaited<ReturnType<typeof readBookmarks>> = [];
+    if (options.includeBookmarks !== false) {
+      try {
+        const bookmarksCollection = doc.bookmarks;
+        bookmarksCollection.load("items");
+        await context.sync();
+        bookmarkData = await readBookmarks(context, bookmarksCollection.items, warnings);
+      } catch (error) {
+        warnings.push(`书签集合读取失败：${normalizeOfficeError(error).message}`);
+      }
+    }
+
+    let sectionData: Awaited<ReturnType<typeof readSections>> = [];
+    if (options.includeSections !== false) {
+      try {
+        const sectionsCollection = doc.sections;
+        sectionsCollection.load("items");
+        await context.sync();
+        sectionData = await readSections(context, sectionsCollection.items, warnings);
+      } catch (error) {
+        warnings.push(`分节集合读取失败：${normalizeOfficeError(error).message}`);
+      }
+    }
+
+    /*
+     * 样式表是可选数据：snapshot.styles 不被索引或工具消费（apply_style 会按需单独解析）。
+     * doc.styles 在部分中文 Word 文档上会抛 GeneralException——失败就当作没有样式清单，
+     * 不写入 warnings，更不该因为它把整篇索引拖进 XML 兜底。
+     */
+    let styleData: StyleInfo[] = [];
+    if (options.includeStyles !== false) {
+      const styleWarnings: string[] = [];
+      try {
+        const stylesCollection = doc.styles;
+        stylesCollection.load("items");
+        await context.sync();
+        styleData = await readStyles(context, stylesCollection.items, styleWarnings);
+      } catch {
+        styleData = [];
+      }
+    }
+
     const pageData = options.includePages === true ? await readPages(context, warnings) : [];
 
     return { paragraphData, tableData, fieldData, bookmarkData, sectionData, styleData, pageData };

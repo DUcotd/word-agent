@@ -39,7 +39,7 @@ export const DEFAULT_SETTINGS: Settings = {
   providerId: "openai-compatible",
   model: "gpt-4o-mini",
   temperature: 0.2,
-  maxTokens: 4096,
+  maxTokens: 8192,
   locale: "zh-CN",
   runModeDefault: "ask",
   persistSnapshots: true,
@@ -150,9 +150,14 @@ export function loadSettingsWithStatus(): SettingsLoadResult {
   if (!raw) return { settings: { ...DEFAULT_SETTINGS }, status: "empty" };
   try {
     const parsed = validateSettings(JSON.parse(raw));
-    return parsed.ok
-      ? { settings: parsed.value, status: "ok" }
-      : { settings: { ...DEFAULT_SETTINGS }, status: "invalid" };
+    if (!parsed.ok) return { settings: { ...DEFAULT_SETTINGS }, status: "invalid" };
+    /*
+     * 旧版本的默认 maxTokens 是 4096；用户没主动改过时应跟随新默认值 8192，
+     * 否则升级后仍然只能生成很短的回答，看起来像修复没生效。
+     */
+    const migrated = { ...parsed.value };
+    if (migrated.maxTokens === 4096) migrated.maxTokens = DEFAULT_SETTINGS.maxTokens;
+    return { settings: migrated, status: "ok" };
   } catch {
     return { settings: { ...DEFAULT_SETTINGS }, status: "invalid" };
   }

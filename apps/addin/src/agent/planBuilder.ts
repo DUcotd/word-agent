@@ -86,10 +86,20 @@ function rawHasContent(raw: string): boolean {
 
 /** 把 ToolCall 转成 Operation；只保留可序列化的字段。 */
 export function toOperation(call: ToolCall, spec: ToolSpec | undefined, index: number): Operation {
+  const args = parseToolArguments(call.arguments);
+  /*
+   * dryRun 是执行控制项，不是计划内容。
+   *
+   * 模型有时会在写工具参数里带 dryRun:true（以为自己在预览）；如果原样放进计划，
+   * 用户点「批准并执行」时 executeOperation 会把它当成真实参数继续 dry-run，
+   * 于是界面说"已执行 1 个操作"，文档却一个字都没变，操作记录还会留下无法撤销的假记录。
+   * 计划里的 dryRun 一律剔除；真正的试运行由 EditPlanCard 的「试运行」按钮注入。
+   */
+  delete args.dryRun;
   return {
     operationId: `op_${index}_${call.name}`,
     tool: call.name,
-    arguments: parseToolArguments(call.arguments),
+    arguments: args,
     description: spec?.description ?? call.name,
     expectedEffects: [],
     mutating: spec ? spec.sideEffect !== "read" : true,

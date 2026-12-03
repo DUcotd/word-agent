@@ -120,6 +120,15 @@ describe("toOperation", () => {
     expect(op.arguments).toEqual({ a: 1 });
     expect(op.operationId).toContain("format_text");
   });
+
+  it("剔除模型误带的 dryRun，避免批准执行变成静默试运行", () => {
+    const op = toOperation(
+      { id: "c1", name: "format_text", arguments: '{"a":1,"dryRun":true}' },
+      SPECS.get("format_text"),
+      0,
+    );
+    expect(op.arguments).toEqual({ a: 1 });
+  });
 });
 
 describe("buildEditPlan", () => {
