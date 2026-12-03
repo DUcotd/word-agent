@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    WordAgentHost：后台服务的统一守护进程（development-plan.md 4.12 / Phase 6 任务 1）。
+
+    本版本是 Phase 0 的最小可运行形态：
+    * 单实例互斥（全局命名 Mutex）；
+    * 启动/监控 Gateway（Node）、Word Bridge（.NET）、PDF Analyzer（Python）子进程；
+    * 定时健康检查 + 失败自动重启（带退避与重启上限）；
+    * 日志收集（把子进程 stdout/stderr 落到统一目录）；
+    * 控制台模式与 tray 模式开关（托盘在 Phase 6 实现，当前为控制台状态行）。
+
+    不引入第三方包（如 Windows Forms 托盘库），避免离线环境 restore 失败。
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>WordAgentHost</RootNamespace>
+    <AssemblyName>WordAgentHost</AssemblyName>
+    <Version>0.1.0</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!--
+      只为拿到 Microsoft.Extensions.Logging（控制台日志与日志级别过滤）。
+      用 FrameworkReference 引用本机已安装的共享框架，避免任何 NuGet 依赖，
+      保证离线 / 受限环境下 restore 不会失败。
+    -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+</Project>

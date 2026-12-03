@@ -1,0 +1,19 @@
+id: pdf-002
+document: fixtures/multi-section-landscape.docx
+mode: Ask
+suite: layout
+task: "导出 PDF 并识别横向页面尺寸"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  landscape_page_count: 1
+  landscape_width_gt_height: true
+postconditions:
+  - "不修改原文档"
+metrics:
+  max_latency_ms: 6000
+  max_tool_calls: 6
+requires:
+  - Office.getFile.Pdf
+  - PdfAnalyzer.layout
+tags: [pdf, layout, landscape]

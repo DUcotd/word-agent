@@ -1,0 +1,18 @@
+id: pdf-001
+document: fixtures/thesis-30p.docx
+mode: Ask
+suite: layout
+task: "导出 PDF 并读取页数，与 Word 状态栏页数对比"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  pdf_page_count_matches_word: true
+  pdf_byte_size_min: 20000
+postconditions:
+  - "PDF 导出到临时目录，不修改原文档"
+metrics:
+  max_latency_ms: 6000
+  max_tool_calls: 5
+requires:
+  - Office.getFile.Pdf
+tags: [pdf, export, page-count]

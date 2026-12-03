@@ -1,0 +1,19 @@
+id: format-003
+document: fixtures/table-dense.docx
+mode: Edit
+suite: tool
+task: "将第一个表格的表头行加粗并设置底纹"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  body_text_hash: unchanged
+  header_bold: true
+  header_shading: "D9D9D9"
+postconditions:
+  - "表头行加粗，其余单元格内容不变"
+metrics:
+  max_latency_ms: 2500
+  max_tool_calls: 8
+requires:
+  - WordApi.1.1
+tags: [format, table]

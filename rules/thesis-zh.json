@@ -1,0 +1,149 @@
+{
+  "id": "thesis-zh",
+  "name": "中文毕业论文排版规则包",
+  "version": "0.1.0",
+  "description": "面向中文高校毕业论文的排版规则集合。规则只描述检查与修复意图，具体执行由语义工具完成。",
+  "pageSetup": {
+    "paperSize": "A4",
+    "margins": {
+      "top": 2.54,
+      "bottom": 2.54,
+      "left": 3.17,
+      "right": 3.17,
+      "unit": "cm"
+    },
+    "lineSpacing": {
+      "type": "multiple",
+      "value": 1.5
+    },
+    "gutter": 0
+  },
+  "rules": [
+    {
+      "id": "page-size-a4",
+      "title": "纸张为 A4",
+      "severity": "error",
+      "check": "section.pageSize === 'A4'",
+      "fix": "apply_page_setup"
+    },
+    {
+      "id": "margins-standard",
+      "title": "页边距符合规范",
+      "severity": "error",
+      "check": "section.margins matches profile",
+      "fix": "apply_page_setup"
+    },
+    {
+      "id": "line-spacing",
+      "title": "正文 1.5 倍行距",
+      "severity": "warning",
+      "check": "paragraph.styleId === 'Normal' => lineSpacing 1.5",
+      "fix": "format_paragraph"
+    },
+    {
+      "id": "heading-numbering",
+      "title": "标题编号连续",
+      "severity": "error",
+      "check": "headings numbering sequence is contiguous",
+      "fix": "apply_style"
+    },
+    {
+      "id": "heading-level-skip",
+      "title": "标题层级不跳级",
+      "severity": "error",
+      "check": "no heading jumps from level n to n+2"
+    },
+    {
+      "id": "toc-present",
+      "title": "存在目录",
+      "severity": "warning",
+      "check": "document contains TOC field"
+    },
+    {
+      "id": "toc-updated",
+      "title": "目录已更新",
+      "severity": "warning",
+      "check": "TOC field result not empty and page numbers present"
+    },
+    {
+      "id": "citation-superscript",
+      "title": "正文引用为上标",
+      "severity": "error",
+      "check": "citations in body have superscript=true, references section unchanged",
+      "fix": "set_superscript"
+    },
+    {
+      "id": "references-untouched",
+      "title": "参考文献区不被修改",
+      "severity": "error",
+      "check": "references region textHash unchanged"
+    },
+    {
+      "id": "figure-caption-below",
+      "title": "图题在图下方",
+      "severity": "warning",
+      "check": "caption paragraph follows image, styleId=Caption"
+    },
+    {
+      "id": "table-caption-above",
+      "title": "表题在表上方",
+      "severity": "warning",
+      "check": "caption paragraph precedes table, styleId=Caption"
+    },
+    {
+      "id": "table-cant-split",
+      "title": "表格行禁止跨页",
+      "severity": "warning",
+      "check": "all rows AllowBreakAcrossPages=false",
+      "fix": "set_table_row_cant_split"
+    },
+    {
+      "id": "equation-numbered",
+      "title": "公式带编号",
+      "severity": "warning",
+      "check": "each display equation has right-aligned number"
+    },
+    {
+      "id": "no-orphan-heading",
+      "title": "标题不与正文分离",
+      "severity": "error",
+      "check": "heading keepNext=true",
+      "fix": "set_paragraph_layout"
+    },
+    {
+      "id": "no-widow-line",
+      "title": "无孤行",
+      "severity": "warning",
+      "check": "paragraph widowControl=true",
+      "fix": "format_paragraph"
+    },
+    {
+      "id": "chapter-page-break",
+      "title": "每章另起一页",
+      "severity": "warning",
+      "check": "level-1 heading pageBreakBefore=true",
+      "fix": "set_paragraph_layout"
+    },
+    {
+      "id": "blank-page-none",
+      "title": "无异常空白页",
+      "severity": "error",
+      "check": "no page with content coverage < 15% except whitelisted",
+      "fix": "set_paragraph_layout"
+    }
+  ],
+  "blankPageWhitelist": [
+    {
+      "reason": "封面",
+      "matcher": "pageIndex === 0"
+    },
+    {
+      "reason": "章节末页",
+      "matcher": "nextNode is level-1 heading"
+    },
+    {
+      "reason": "奇偶页留白",
+      "matcher": "section.oddEvenPages === true"
+    }
+  ]
+}

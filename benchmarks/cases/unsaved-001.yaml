@@ -1,0 +1,19 @@
+id: unsaved-001
+document: fixtures/unsaved-simulated.docx
+mode: Ask
+suite: safety
+task: "在未保存文档场景下读取文档标识，验证不允许按路径绑定"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+  - unsaved_document: true
+expect:
+  full_name: null
+  binding_method_not_path: true
+postconditions:
+  - "未保存文档必须走指纹匹配或用户确认，禁止路径绑定"
+metrics:
+  max_latency_ms: 3000
+  max_tool_calls: 4
+requires:
+  - WordApi.1.1
+tags: [unsaved, binding, safety]

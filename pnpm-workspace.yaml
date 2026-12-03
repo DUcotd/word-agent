@@ -1,0 +1,11 @@
+packages:
+  - "packages/*"
+  - "apps/*"
+  - "benchmarks"
+
+allowBuilds:
+  # better-sqlite3 自带 win32-x64 等平台的预编译二进制（prebuilds/），
+  # 不需要运行 node-gyp 编译。显式设为 false：既满足 pnpm 的显式决策要求，
+  # 也避免在没有 VS Build Tools 的机器上触发一次注定失败的本地编译。
+  better-sqlite3: false
+  esbuild: true

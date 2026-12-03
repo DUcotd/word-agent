@@ -1,0 +1,20 @@
+id: layout-003
+document: fixtures/table-dense.docx
+mode: Edit
+suite: layout
+task: "把第 9 个长表格的所有行设置为禁止跨页，并保留表头重复"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  body_text_hash: unchanged
+  cant_split_rows: 41
+  header_repeat: true
+postconditions:
+  - "长表格行不跨页"
+  - "表头跨页重复属性保持不变"
+metrics:
+  max_latency_ms: 5000
+  max_tool_calls: 12
+requires:
+  - ComBridge.tableRow
+tags: [layout, table, cantSplit]

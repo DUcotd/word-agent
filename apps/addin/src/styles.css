@@ -1,0 +1,37 @@
+:root {
+  --wa-gap: 8px;
+  color-scheme: light dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+  /* 任务窗格默认只有 ~320px：禁止横向滚动条，内容必须自适应。 */
+  overflow-x: hidden;
+}
+
+body {
+  overflow: hidden;
+  font-size: 13px;
+}
+
+/* 窄侧栏下 Fluent 的表格容易溢出，强制允许横向滚动而不是撑破布局。 */
+.wa-scroll-x {
+  overflow-x: auto;
+}
+
+.wa-empty {
+  opacity: 0.7;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* 320px 以下进一步压缩内边距，保证按钮不被裁切。 */
+@media (max-width: 340px) {
+  :root {
+    --wa-gap: 6px;
+  }
+}

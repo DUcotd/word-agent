@@ -1,0 +1,21 @@
+{
+  "name": "@word-agent/bench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node --experimental-strip-types src/run.ts",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@word-agent/protocol": "workspace:*",
+    "yaml": "^2.6.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8",
+    "@types/node": "^22.10.2"
+  }
+}

@@ -1,0 +1,20 @@
+id: format-002
+document: fixtures/report-quarterly.docx
+mode: Edit
+suite: tool
+task: "将“一、总体进展”标题设置为黑体三号、居中"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  body_text_hash: unchanged
+  heading_font: "SimHei"
+  heading_size_pt: 16
+  heading_alignment: centered
+postconditions:
+  - "仅标题段落格式变化，正文哈希不变"
+metrics:
+  max_latency_ms: 2000
+  max_tool_calls: 6
+requires:
+  - WordApi.1.1
+tags: [format, heading]

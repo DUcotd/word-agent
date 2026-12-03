@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    Word Bridge：Word COM 专属能力的本地 Web 服务（development-plan.md 4.9 / Phase 0 任务 4 / Phase 4）。
+
+    关键工程约束（已在本机实测，见 README「COM 兼容性实测结论」）：
+    1. .NET 10 的 MSBuild **不支持 ResolveComReference**（MSB4803），因此不能用 <COMReference> 生成 interop。
+    2. NuGet 版 Microsoft.Office.Interop.Word 15.0.4797.1004 可编译，但运行时需要 GAC 里的 office.dll，
+       本机存在该程序集但加载路径不可靠。
+    3. 实测结论：在**受管 sandbox 子进程**中通过 Activator.CreateInstance 启动 Word 会以
+       CO_E_SERVER_EXEC_FAILURE (0x80080005) 失败；PowerShell 宿主中同样的调用可以成功。
+       因此本服务采用 **后期绑定（IDispatch / reflection）**，并把 COM 激活失败如实返回为
+       WordBusy / Internal，绝不伪造成功。
+
+    依赖只保留框架自带的 Microsoft.AspNetCore.App，不引入任何第三方包，
+    以免离线/受限环境下 restore 失败。
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>WordBridge</RootNamespace>
+    <AssemblyName>WordBridge</AssemblyName>
+    <Version>0.1.0</Version>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- 后期绑定需要 dynamic/reflection，关闭裁剪相关分析噪音 -->
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+  </PropertyGroup>
+
+  <!--
+    排除 tests/ 子项目。
+
+    只写 <Compile Remove> 是不够的：tests/bin 与 tests/obj 里的内容仍会被
+    Microsoft.NET.Sdk.Web 的默认 Content/None 通配符收进发布产物，
+    结果发布包中出现 tests\bin\Debug\... 这类调试残留（实测 707 个条目里混进了 11 个）。
+    因此这里同时把 Content / None / EmbeddedResource 也排除掉。
+  -->
+  <ItemGroup>
+    <Compile Remove="tests\**\*.cs" />
+    <Content Remove="tests\**" />
+    <None Remove="tests\**" />
+    <EmbeddedResource Remove="tests\**" />
+  </ItemGroup>
+
+</Project>

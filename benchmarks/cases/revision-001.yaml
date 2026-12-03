@@ -1,0 +1,21 @@
+id: revision-001
+document: fixtures/tracked-changes.docx
+mode: Edit
+suite: safety
+task: "在修订模式下修改正文，验证修订标记不被破坏"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  ins_count_before: 2
+  del_count_before: 2
+  ins_count_after: 3
+  del_count_after: 2
+postconditions:
+  - "新增修改以 w:ins 形式出现"
+  - "原有修订标记保持不变"
+metrics:
+  max_latency_ms: 4000
+  max_tool_calls: 8
+requires:
+  - WordApi.1.1
+tags: [revision, tracked-changes]

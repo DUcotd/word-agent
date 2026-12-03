@@ -1,0 +1,61 @@
+node_modules/
+dist/
+build/
+out/
+coverage/
+*.tsbuildinfo
+.tools/
+.env
+.env.*
+!.env.example
+services/**/bin/
+services/**/obj/
+benchmarks/reports/*.json
+benchmarks/reports/*.md
+!benchmarks/reports/.gitkeep
+apps/addin/.vite/
+*.log
+certs/*.pfx
+certs/*.pem
+certs/*.key
+!certs/README.md
+.snapshots/
+services/**/__pycache__/
+services/**/build.log
+services/**/run.*.txt
+services/**/svc*.txt
+*.pyc
+# 安装包产物（Build-Package.ps1 输出，体积 300MB+，不入库）
+dist-package/
+dist-package-*.zip
+dist-package.stale-*/
+*.zip
+*.7z
+*.rar
+
+# 操作系统 / 编辑器
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+.vs/
+*.user
+*.suo
+
+# Word / Office 临时锁文件
+~$*
+
+# Python 本地环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# 本地数据库
+*.sqlite
+*.sqlite3
+*.db
+

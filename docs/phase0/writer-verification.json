@@ -1,0 +1,82 @@
+﻿{
+    "verifiedAt":  "2026-12-02T17:02:45.7721352+08:00",
+    "wordVersion":  "16.0",
+    "fixture":  "report-quarterly.docx",
+    "results":  [
+                    {
+                        "name":  "format_text.bold",
+                        "ok":  true,
+                        "detail":  "0 -\u003e -1（0=非粗, -1=粗）"
+                    },
+                    {
+                        "name":  "format_text.size",
+                        "ok":  true,
+                        "detail":  "20 -\u003e 16 pt"
+                    },
+                    {
+                        "name":  "set_superscript",
+                        "ok":  true,
+                        "detail":  "0 -\u003e -1（-1=上标）"
+                    },
+                    {
+                        "name":  "format_paragraph.align",
+                        "ok":  true,
+                        "detail":  "1 -\u003e 0 -\u003e 1（0=左, 1=居中）"
+                    },
+                    {
+                        "name":  "format_paragraph.lineSpacing",
+                        "ok":  true,
+                        "detail":  "13.8 -\u003e 24 pt"
+                    },
+                    {
+                        "name":  "apply_style",
+                        "ok":  true,
+                        "detail":  "正文 -\u003e 标题 1"
+                    },
+                    {
+                        "name":  "set_paragraph_layout.pageBreakBefore",
+                        "ok":  true,
+                        "detail":  "0 -\u003e -1"
+                    },
+                    {
+                        "name":  "set_paragraph_layout.keepWithNext",
+                        "ok":  true,
+                        "detail":  "0 -\u003e -1"
+                    },
+                    {
+                        "name":  "set_table_row_cant_split",
+                        "ok":  true,
+                        "detail":  "-1 -\u003e 0（0=禁止跨页）"
+                    },
+                    {
+                        "name":  "replace_text",
+                        "ok":  true,
+                        "detail":  "文本已替换"
+                    },
+                    {
+                        "name":  "get_page_of_node",
+                        "ok":  true,
+                        "detail":  "第 1 段在第 1 页"
+                    },
+                    {
+                        "name":  "get_page_count",
+                        "ok":  true,
+                        "detail":  "共 1 页"
+                    },
+                    {
+                        "name":  "get_omaths",
+                        "ok":  true,
+                        "detail":  "公式对象数 = 0"
+                    },
+                    {
+                        "name":  "scan_citations",
+                        "ok":  true,
+                        "detail":  "正文中检测到 0 处方括号引用"
+                    }
+                ],
+    "summary":  {
+                    "pass":  14,
+                    "fail":  0,
+                    "total":  14
+                }
+}

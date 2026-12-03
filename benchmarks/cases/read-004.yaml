@@ -1,0 +1,22 @@
+id: read-004
+document: fixtures/multi-section-landscape.docx
+mode: Ask
+suite: layout
+task: "读取各节的页面方向，识别横向页面"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  section_count: 4
+  orientations:
+    - portrait
+    - landscape
+    - portrait
+    - portrait
+postconditions:
+  - "文档未被修改"
+metrics:
+  max_latency_ms: 3000
+  max_tool_calls: 5
+requires:
+  - WordApi.1.1
+tags: [read, section, landscape]

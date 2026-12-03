@@ -1,0 +1,34 @@
+{
+  "name": "word-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Word 专业文档 AI Agent — 计划中心、事务化、可验证的 Word 加载项",
+  "packageManager": "pnpm@11.25.0",
+  "engines": {
+    "node": ">=20.11"
+  },
+  "scripts": {
+    "build": "pnpm -r --filter \"./packages/**\" --filter \"./apps/**\" run build",
+    "build:packages": "pnpm -r --filter \"./packages/**\" run build",
+    "test": "pnpm -r run test",
+    "test:core": "pnpm --filter @word-agent/core run test",
+    "typecheck": "pnpm -r run typecheck",
+    "dev": "pnpm -r --parallel --filter \"./packages/**\" --filter @word-agent/gateway --filter @word-agent/addin run dev",
+    "dev:addin": "pnpm --filter @word-agent/addin run dev",
+    "dev:gateway": "pnpm --filter @word-agent/gateway run dev",
+    "lint": "pnpm -r run lint",
+    "bench": "pnpm --filter @word-agent/bench run start",
+    "smoke": "node tools/dev/Smoke-Test.mjs",
+    "verify:word": "node tools/dev/Verify-AddinInWord.mjs",
+    "verify": "node tools/dev/Verify-All.mjs",
+    "count": "node tools/dev/Count-Code.mjs",
+    "guard:probe": "node tools/dev/Guard-Probe.mjs",
+    "clean": "pnpm -r exec node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\""
+  },
+  "devDependencies": {
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8",
+    "@types/node": "^22.10.2",
+    "@vitest/coverage-v8": "^2.1.8"
+  }
+}

@@ -1,0 +1,267 @@
+import React, { useCallback, useState } from "react";
+import { Badge, Button, MessageBar, MessageBarBody, makeStyles, tokens } from "@fluentui/react-components";
+import type { TransactionState } from "@word-agent/protocol";
+import { t } from "../i18n/index.js";
+import type { OperationLogEntry } from "../state/store.js";
+import { redoDocument, undoDocument } from "../office/undo.js";
+import { restoreWithBackup } from "../office/restoreWithBackup.js";
+import { loadGatewayToken, loadSettings } from "../state/settings.js";
+
+const useStyles = makeStyles({
+  root: { display: "flex", flexDirection: "column", gap: "4px" },
+  title: { fontSize: "11px", opacity: 0.7 },
+  row: {
+    display: "flex",
+    gap: "6px",
+    alignItems: "center",
+    flexWrap: "wrap",
+    fontSize: "11px",
+    padding: "4px 6px",
+    borderRadius: "4px",
+    border: `1px solid ${tokens.colorNeutralStroke2}`,
+  },
+  tx: { fontFamily: "Consolas, monospace", opacity: 0.8 },
+  empty: { fontSize: "12px", opacity: 0.7 },
+  hint: { fontSize: "11px", opacity: 0.7 },
+  verifyFailed: { fontSize: "11px", color: tokens.colorPaletteRedForeground1 },
+  warnList: { flexBasis: "100%", fontSize: "11px", color: tokens.colorPaletteDarkOrangeForeground1, lineHeight: 1.5 },
+});
+
+/**
+ * 事务状态 → 颜色。
+ *
+ * 必须**覆盖全部 12 个状态**。之前只写了 5 个、类型是 `Record<string, …>`，
+ * 于是另外 7 个（Created / Validated / Prepared / Executing / PartiallyApplied /
+ * Verified / RollbackPending）既不报错也没有样式，直接以英文枚举渲染——
+ * 用户在中文界面里看到 "PartiallyApplied" 这样的词。
+ *
+ * 用 `Record<TransactionState, …>` 而不是 `Record<string, …>`：
+ * 以后协议里新增状态时，这里会直接编译失败，逼着人补上。
+ */
+const STATE_COLOR: Record<TransactionState, "success" | "danger" | "warning" | "informative"> = {
+  Created: "informative",
+  Validated: "informative",
+  Prepared: "informative",
+  Executing: "informative",
+  PartiallyApplied: "warning",
+  Verified: "success",
+  Committed: "success",
+  Failed: "danger",
+  RollbackPending: "warning",
+  RolledBack: "warning",
+  Unknown: "warning",
+  Reconciling: "warning",
+};
+
+/** 状态标签：协议里是英文枚举，用户看的是中文。 */
+const STATE_LABEL: Record<TransactionState, string> = {
+  Created: "state.Created",
+  Validated: "state.Validated",
+  Prepared: "state.Prepared",
+  Executing: "state.Executing",
+  PartiallyApplied: "state.PartiallyApplied",
+  Verified: "state.Verified",
+  Committed: "state.Committed",
+  Failed: "state.Failed",
+  RollbackPending: "state.RollbackPending",
+  RolledBack: "state.RolledBack",
+  Unknown: "state.Unknown",
+  Reconciling: "state.Reconciling",
+};
+
+export interface OperationLogProps {
+  entries: OperationLogEntry[];
+  /** 当前 Word 是否支持 Document.undo/redo（WordApiDesktop 1.4）。 */
+  undoAvailable: boolean;
+  onUndo?: (txId: string) => void;
+  onRedo?: (txId: string) => void;
+  /** 撤销成功后通知外部刷新会话版本。 */
+  onAfterUndoRedo?: (kind: "undo" | "redo") => void;
+  /**
+   * 从快照恢复正文后通知外部重建索引。
+   *
+   * 必须重建：正文被整体替换后，所有 anchorId 全部失效；
+   * 不重建的话下一轮对话还在用旧映射，越改越偏。
+   */
+  onAfterRestore?: () => void;
+}
+
+/**
+ * 操作记录。
+ * 只展示"事务级"状态，不展示每一步的细节——步骤细节在 Tool Trace 里，
+ * 两个列表职责重叠会让用户在窄侧栏里失去定位能力。
+ *
+ * 撤销按钮的语义是"撤销这份计划里的 steps 步"：Word 的 undo(times) 是按**操作数**
+ * 回退，而一份计划可能有十几步，所以按钮上显示的是该事务记录的操作数，
+ * 用户看到的和实际回退的量才对得上。
+ */
+export function OperationLog({
+  entries,
+  undoAvailable,
+  onUndo,
+  onRedo,
+  onAfterUndoRedo,
+  onAfterRestore,
+}: OperationLogProps): React.ReactElement {
+  const styles = useStyles();
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState<{ kind: "success" | "warning" | "error"; text: string } | null>(null);
+
+  const run = useCallback(
+    async (kind: "undo" | "redo", entry: OperationLogEntry) => {
+      if (busy) return;
+      setBusy(true);
+      setNotice(null);
+      /*
+       * 撤销按"写入次数"退，不是按"操作数"。
+       *
+       * 一个 format_text 带 12 个锚点 = 1 个操作、12 次 Word.run 写入。
+       * 用 operationCount 退只会退掉最后一段，剩下 11 段留在文档里——
+       * 而用户以为已经全部撤回。
+       */
+      const steps = Math.max(1, entry.undoSteps ?? entry.operationCount);
+      try {
+        const result = kind === "undo" ? await undoDocument(steps) : await redoDocument(steps);
+        if (result.ok) {
+          /*
+           * truncated = 实际退的步数少于请求的步数（中途撤销栈见底）。
+           * 这时候如果说"已撤销 12 步"（请求的是 20 步），用户会以为整份计划都退回去了。
+           */
+          setNotice({
+            kind: result.truncated ? "warning" : "success",
+            text: result.truncated
+              ? t("log.undoPartial", { done: result.times, requested: result.requested })
+              : t(kind === "undo" ? "log.undoDone" : "log.redoDone", { n: result.times }),
+          });
+          if (kind === "undo") onUndo?.(entry.txId);
+          else onRedo?.(entry.txId);
+          onAfterUndoRedo?.(kind);
+        } else {
+          // Word 返回 false 不是异常：说明没有可回退的内容，必须如实说明。
+          setNotice({ kind: "warning", text: t(kind === "undo" ? "log.undoNothing" : "log.redoNothing") });
+        }
+      } catch (error) {
+        setNotice({
+          kind: "error",
+          text: t(kind === "undo" ? "log.undoFailed" : "log.redoFailed", { message: (error as Error).message }),
+        });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, onAfterUndoRedo, onRedo, onUndo],
+  );
+
+  /**
+   * 从快照恢复。
+   *
+   * 与撤销的区别：撤销依赖 Word 的撤销栈（关掉 Word 就没了），
+   * 而快照存在 Gateway 上，跨会话有效。这是失败后的最后一道兜底。
+   *
+   * 恢复是**破坏性的**（整体替换正文），所以必须让用户确认。
+   */
+  const restore = useCallback(
+    async (entry: OperationLogEntry) => {
+      if (busy || !entry.snapshotId) return;
+      const confirmed = window.confirm(t("log.restoreConfirm"));
+      if (!confirmed) return;
+
+      setBusy(true);
+      setNotice(null);
+      try {
+        const gateway = { baseUrl: loadSettings().gatewayUrl, token: loadGatewayToken() };
+        // 先备份再恢复：让"恢复到执行前"本身也可以再恢复回去。
+        const result = await restoreWithBackup({ gateway, snapshotId: entry.snapshotId });
+
+        setNotice({
+          kind: "success",
+          text: result.backupId
+            ? t("log.restoreDoneWithBackup", { chars: result.restoredChars, backupId: result.backupId.slice(0, 8) })
+            : t("log.restoreDoneNoBackup", { chars: result.restoredChars, reason: result.backupError ?? "未启用" }),
+        });
+        onAfterRestore?.();
+      } catch (error) {
+        setNotice({ kind: "error", text: t("log.restoreFailed", { message: (error as Error).message }) });
+      } finally {
+        setBusy(false);
+      }
+    },
+    [busy, onAfterRestore],
+  );
+
+  if (entries.length === 0) return <div className={styles.empty}>{t("log.empty")}</div>;
+  return (
+    <div className={styles.root}>
+      <span className={styles.title}>{t("log.title")}</span>
+      {entries.map((entry) => (
+        <div key={entry.txId} className={styles.row}>
+          <span className={styles.tx}>{entry.txId.slice(0, 10)}</span>
+          <Badge size="tiny" appearance="tint" color={STATE_COLOR[entry.status] ?? "informative"}>
+            {t(STATE_LABEL[entry.status] as never)}
+          </Badge>
+          <span>{new Date(entry.startedAt).toLocaleTimeString()}</span>
+          {/*
+            显示"写入次数"而不是"操作数"：撤销按钮实际退的是前者。
+            两个数字不一致时（一个 format_text 带 12 个锚点 = 1 个操作、12 次写入），
+            按钮旁写 1 步而实际退 12 步，用户会以为多退了。
+          */}
+          <span>{t("log.steps", { n: entry.undoSteps ?? entry.operationCount })}</span>
+          {/*
+            校验结论必须留在记录里。
+            计划卡片上的那些信息只在执行后那一刻可见，关掉侧栏就没了；
+            而「当时到底改对了没有」恰恰是事后最想查的事。
+          */}
+          {entry.verification && !entry.verification.passed && (
+            <span className={styles.verifyFailed}>{t("log.verifyFailed")}</span>
+          )}
+          {(entry.warnings ?? []).length > 0 && (
+            <div className={styles.warnList}>
+              {(entry.warnings ?? []).map((warning) => (
+                <div key={warning}>⚠ {warning}</div>
+              ))}
+            </div>
+          )}
+          <Button
+            size="small"
+            appearance="subtle"
+            disabled={!undoAvailable || busy}
+            title={t("log.undoPlan")}
+            onClick={() => void run("undo", entry)}
+          >
+            {t("log.undo")}
+          </Button>
+          <Button
+            size="small"
+            appearance="subtle"
+            disabled={!undoAvailable || busy}
+            title={t("log.redoPlan")}
+            onClick={() => void run("redo", entry)}
+          >
+            {t("log.redo")}
+          </Button>
+          {/*
+            只有"确实存过快照"时才显示恢复按钮。
+            撤销栈在关掉 Word 后清空，而快照不会——这是最后一道兜底。
+          */}
+          {entry.snapshotId && (
+            <Button
+              size="small"
+              appearance="subtle"
+              disabled={busy}
+              title={t("log.restoreHint")}
+              onClick={() => void restore(entry)}
+            >
+              {t("log.restore")}
+            </Button>
+          )}
+        </div>
+      ))}
+      {notice && (
+        <MessageBar intent={notice.kind}>
+          <MessageBarBody>{notice.text}</MessageBarBody>
+        </MessageBar>
+      )}
+      {!undoAvailable && <div className={styles.hint}>{t("log.undoUnavailable")}</div>}
+    </div>
+  );
+}

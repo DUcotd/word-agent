@@ -1,0 +1,18 @@
+id: citation-003
+document: fixtures/thesis-30p.docx
+mode: Ask
+suite: tool
+task: "扫描全文引用，返回引用总数与所在章节分布"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  citation_count: 45
+  chapters_with_citations: 5
+postconditions:
+  - "文档未被修改"
+metrics:
+  max_latency_ms: 4000
+  max_tool_calls: 6
+requires:
+  - WordApi.1.1
+tags: [citation, scan]

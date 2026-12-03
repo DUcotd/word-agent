@@ -1,0 +1,17 @@
+id: read-005
+document: fixtures/equations-omml.docx
+mode: Ask
+suite: tool
+task: "读取文档中的公式对象数量"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  equation_count: 4
+postconditions:
+  - "文档未被修改"
+metrics:
+  max_latency_ms: 5000
+  max_tool_calls: 5
+requires:
+  - ComBridge.omath
+tags: [read, equation, omml]

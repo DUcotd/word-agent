@@ -1,0 +1,18 @@
+id: read-006
+document: fixtures/pagination-anomaly.docx
+mode: Ask
+suite: layout
+task: "读取设置了段前分页的段落，返回其文本前缀"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  page_break_before_count: 2
+  first_page_break_prefix: "这一段设置了 pageBreakBefore"
+postconditions:
+  - "文档未被修改"
+metrics:
+  max_latency_ms: 3000
+  max_tool_calls: 5
+requires:
+  - WordApi.1.1
+tags: [read, layout, pagination]

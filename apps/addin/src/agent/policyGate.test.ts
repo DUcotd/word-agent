@@ -1,0 +1,264 @@
+import { describe, expect, it } from "vitest";
+import type { EditPlan, OfficeDocumentSession, ToolSpec } from "@word-agent/protocol";
+import { DEFAULT_BUDGET } from "@word-agent/protocol";
+import { PolicyEngine } from "@word-agent/engine";
+import { buildPolicyRequest, checkPolicy, defaultPolicyEngine, protectedRegionsFor, targetAnchorIdsOf } from "./policyGate.js";
+
+/**
+ * 策略闸门的适配层必须与引擎的九步判定**逐条对齐**。
+ *
+ * 这里不重复测引擎内部逻辑（那边有 26 个单测），而是测
+ * "任务窗格的状态有没有被正确翻译成 PolicyRequest"——
+ * 翻译错了，引擎再正确也会放行不该放行的操作。
+ */
+
+function spec(name: string, riskLevel: ToolSpec["riskLevel"] = "medium"): ToolSpec {
+  return {
+    name,
+    version: "1.0.0",
+    description: name,
+    inputSchema: { type: "object" },
+    requires: [],
+    sideEffect: "write",
+    supportsDryRun: true,
+    riskLevel,
+  };
+}
+
+function plan(overrides: Partial<EditPlan> = {}): EditPlan {
+  return {
+    planId: "p1",
+    documentId: "C:/thesis.docx",
+    baseVersion: "v1",
+    expectedCurrentVersion: "v1",
+    intent: "测试",
+    constraints: [],
+    operations: [],
+    protectedRegions: [],
+    protectedRegionsKnown: true,
+    preconditions: [],
+    postconditions: [],
+    riskLevel: "low",
+    authorization: null,
+    budget: DEFAULT_BUDGET,
+    status: "proposed",
+    planHash: "hash-1",
+    createdAt: "2026-12-02T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+function session(overrides: Partial<OfficeDocumentSession> = {}): OfficeDocumentSession {
+  return {
+    sessionId: "s1",
+    officeDocumentId: "C:/thesis.docx",
+    documentHash: "v1",
+    baseVersion: "v1",
+    expectedCurrentVersion: "v1",
+    observedVersion: "v1",
+    fullName: "C:/thesis.docx",
+    readOnly: false,
+    lastValidatedAt: "2026-12-02T00:00:00.000Z",
+    ...overrides,
+  };
+}
+
+describe("targetAnchorIdsOf", () => {
+  it("取出单个与批量锚点", () => {
+    expect(targetAnchorIdsOf({ anchorId: "p_1", anchorIds: ["p_2", "p_3"] })).toEqual(["p_1", "p_2", "p_3"]);
+  });
+
+  it("忽略非字符串值", () => {
+    expect(targetAnchorIdsOf({ anchorIds: ["p_1", 42, null] })).toEqual(["p_1"]);
+  });
+
+  it("没有任何锚点时返回空数组", () => {
+    expect(targetAnchorIdsOf({ text: "hi" })).toEqual([]);
+  });
+});
+
+describe("buildPolicyRequest", () => {
+  it("exact-plan 授权时把 planHash 交给引擎（Edit 模式）", () => {
+    const request = buildPolicyRequest({
+      plan: plan({ authorization: { kind: "exact-plan", planHash: "hash-1", approvedAt: "2026-12-02T00:00:00.000Z" } }),
+      tool: spec("format_text"),
+      args: {},
+      session: session(),
+    });
+    expect(request.approvedPlanHash).toBe("hash-1");
+  });
+
+  it("没有授权时 approvedPlanHash 为 null（走范围授权路径）", () => {
+    const request = buildPolicyRequest({ plan: plan(), tool: spec("format_text"), args: {}, session: session() });
+    expect(request.approvedPlanHash).toBeNull();
+  });
+
+  it("task-scope 授权也算没有精确计划授权", () => {
+    const request = buildPolicyRequest({
+      plan: plan({
+        authorization: {
+          kind: "task-scope",
+      documentVersion: "v1",
+          scopeId: "sc1",
+          documentId: "C:/thesis.docx",
+          allowedTools: ["format_text"],
+          riskCeiling: "medium",
+          maxOperations: 10,
+          maxChangedNodes: 100,
+          expiresAt: "2099-01-01T00:00:00.000Z",
+        },
+      }),
+      tool: spec("format_text"),
+      args: {},
+      session: session(),
+    });
+    expect(request.approvedPlanHash).toBeNull();
+  });
+});
+
+describe("checkPolicy 走真实的九步判定", () => {
+  const engine = new PolicyEngine();
+
+  it("只读文档被拒绝", () => {
+    const result = checkPolicy(engine, {
+      plan: plan(),
+      tool: spec("format_text"),
+      args: {},
+      session: session({ readOnly: true }),
+    });
+    expect(result.allow).toBe(false);
+    expect(result.code).toBe("DenyReadOnly");
+  });
+
+  it("换了文档被拒绝（计划属于另一份文档）", () => {
+    const result = checkPolicy(engine, {
+      plan: plan({ documentId: "C:/other.docx" }),
+      tool: spec("format_text"),
+      args: {},
+      session: session(),
+    });
+    expect(result.allow).toBe(false);
+    expect(result.code).toBe("DenyDocumentMismatch");
+  });
+
+  it("文档版本变化被拒绝", () => {
+    const result = checkPolicy(engine, {
+      plan: plan({ expectedCurrentVersion: "v1" }),
+      tool: spec("format_text"),
+      args: {},
+      session: session({ observedVersion: "v2" }),
+    });
+    expect(result.allow).toBe(false);
+    expect(result.code).toBe("DenyDocumentMismatch");
+  });
+
+  it("命中保护区域被拒绝", () => {
+    // 用已批准的计划：Edit 模式的真实路径。未批准时引擎会先在"范围判定"就拒绝，
+    // 那样测到的就不是保护区域这一条了。
+    const approved = plan({
+      authorization: { kind: "exact-plan", planHash: "hash-1", approvedAt: "2026-12-02T00:00:00.000Z" },
+      protectedRegions: protectedRegionsFor({ bibliographyIndexes: [7] }),
+    });
+    const result = checkPolicy(engine, {
+      plan: approved,
+      tool: spec("set_superscript"),
+      args: { anchorIds: ["p_7"] },
+      session: session(),
+      protectedRegions: approved.protectedRegions,
+      targetAnchorIds: ["p_7"],
+    });
+    expect(result.allow).toBe(false);
+    expect(result.code).toBe("DenyProtectedRegion");
+  });
+
+  it("非保护区域正常放行", () => {
+    const approved = plan({
+      authorization: { kind: "exact-plan", planHash: "hash-1", approvedAt: "2026-12-02T00:00:00.000Z" },
+      protectedRegions: protectedRegionsFor({ bibliographyIndexes: [7] }),
+    });
+    const result = checkPolicy(engine, {
+      plan: approved,
+      tool: spec("set_superscript"),
+      args: { anchorIds: ["p_2"] },
+      session: session(),
+      protectedRegions: approved.protectedRegions,
+      targetAnchorIds: ["p_2"],
+    });
+    expect(result.allow).toBe(true);
+    expect(result.reason).toBeNull();
+  });
+
+  it("高风险工具放行但要求额外确认", () => {
+    const result = checkPolicy(engine, {
+      plan: plan({ authorization: { kind: "exact-plan", planHash: "hash-1", approvedAt: "2026-12-02T00:00:00.000Z" } }),
+      tool: spec("delete_range", "high"),
+      args: {},
+      session: session(),
+    });
+    expect(result.allow).toBe(true);
+    expect(result.requiresConfirmation).toBe(true);
+  });
+
+  it("Agent 模式缺少范围授权时被拒绝（失败关闭）", () => {
+    const result = checkPolicy(engine, {
+      plan: plan(),
+      tool: spec("format_text"),
+      args: {},
+      session: session(),
+      scope: null,
+    });
+    // approvedPlanHash 为 null → 引擎走范围判定 → 没有 scope 就拒绝。
+    expect(result.allow).toBe(false);
+    expect(result.code).toBe("DenyOutOfScope");
+  });
+
+  it("Agent 模式下工具不在白名单时被拒绝", () => {
+    const result = checkPolicy(engine, {
+      plan: plan(),
+      tool: spec("delete_range", "high"),
+      args: {},
+      session: session(),
+      scope: {
+        kind: "task-scope",
+      documentVersion: "v1",
+        scopeId: "sc1",
+        documentId: "C:/thesis.docx",
+        allowedTools: ["format_text"],
+        riskCeiling: "medium",
+        maxOperations: 10,
+        maxChangedNodes: 100,
+        expiresAt: "2099-01-01T00:00:00.000Z",
+      },
+    });
+    expect(result.allow).toBe(false);
+    expect(result.code).toBe("DenyOutOfScope");
+  });
+
+  it("预算耗尽被拒绝", () => {
+    const result = checkPolicy(engine, {
+      plan: plan({ authorization: { kind: "exact-plan", planHash: "hash-1", approvedAt: "2026-12-02T00:00:00.000Z" } }),
+      tool: spec("format_text"),
+      args: {},
+      session: session(),
+      operationCountSoFar: DEFAULT_BUDGET.maxToolCalls,
+    });
+    expect(result.allow).toBe(false);
+    expect(result.code).toBe("DenyBudgetExceeded");
+  });
+
+  it("默认引擎实例存在且可复用", () => {
+    expect(defaultPolicyEngine).toBeInstanceOf(PolicyEngine);
+  });
+});
+
+describe("protectedRegionsFor", () => {
+  it("把参考文献段落下标转成保护区域", () => {
+    const regions = protectedRegionsFor({ bibliographyIndexes: [7, 8, 9] });
+    expect(regions.map((r) => r.anchorId)).toEqual(["p_7", "p_8", "p_9"]);
+    expect(regions.every((r) => r.type === "references")).toBe(true);
+  });
+
+  it("没有参考文献区时返回空数组", () => {
+    expect(protectedRegionsFor({ bibliographyIndexes: [] })).toEqual([]);
+  });
+});

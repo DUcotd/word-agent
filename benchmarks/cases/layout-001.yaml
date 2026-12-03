@@ -1,0 +1,19 @@
+id: layout-001
+document: fixtures/pagination-anomaly.docx
+mode: Edit
+suite: layout
+task: "清除正文段落的 pageBreakBefore 属性，保留章节起始页的分页"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  body_text_hash: unchanged
+  remaining_page_break_before: 1
+postconditions:
+  - "仅异常段落的分页属性被清除"
+  - "章节起始页的分页保留"
+metrics:
+  max_latency_ms: 4000
+  max_tool_calls: 10
+requires:
+  - WordApi.1.1
+tags: [layout, pagination]

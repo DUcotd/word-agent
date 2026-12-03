@@ -1,0 +1,19 @@
+id: layout-002
+document: fixtures/pagination-anomaly.docx
+mode: Edit
+suite: layout
+task: "为“异常二”下的长表格设置每行禁止跨页"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  body_text_hash: unchanged
+  table_rows_cant_split: 31
+postconditions:
+  - "表格所有行 cantSplit=true"
+  - "表格单元格文本不变"
+metrics:
+  max_latency_ms: 5000
+  max_tool_calls: 12
+requires:
+  - ComBridge.tableRow
+tags: [layout, table, cantSplit]

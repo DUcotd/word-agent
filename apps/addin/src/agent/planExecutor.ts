@@ -1,0 +1,590 @@
+/**
+ * 执行已批准的计划。
+ *
+ * 这是"用户点了批准"之后真正发生的事。顺序刻意与 EditPipeline 的契约一致：
+ * 逐个操作执行 → 每步读回验证 → 任何一步失败就停止并报告，
+ * 不做"继续执行剩下的"——那会让文档停在半改状态，比全失败更难收拾。
+ *
+ * 与 packages/tools 的 EditPipeline 的关系：
+ * 那边是纯逻辑的事务/策略引擎（可在 Node 下单测），这边是它在任务窗格里的
+ * 执行适配器——把 Operation 翻译成真实的 Office.js 调用。
+ * 之所以不直接复用 EditPipeline，是因为它要求注入 AdapterRegistry（OfficeJsPort 等），
+ * 而那套端口是给 benchmark 用的抽象；在任务窗格里多一层翻译只会让调试更绕。
+ */
+
+import type { EditPlan, Operation, ToolResult, VerificationResult } from "@word-agent/protocol";
+import { getToolSpec } from "@word-agent/tools";
+import { executeTool, type ToolExecutionContext } from "./toolExecutor.js";
+import { isPlanStillApproved } from "./toolLoop.js";
+import { checkPolicy, defaultPolicyEngine, targetAnchorIdsOf } from "./policyGate.js";
+import { shiftsParagraphIndexes } from "../ui/planImpact.js";
+import { undoDocument } from "../office/undo.js";
+import { captureDocumentSnapshot } from "../office/snapshot.js";
+import type { SnapshotRef } from "@word-agent/protocol";
+import type { OfficeDocumentSession } from "@word-agent/protocol";
+
+/**
+ * 计划与当前文档是否仍然对得上。
+ *
+ * 两种不一致，报错信息必须区分开：
+ * - 换了文档（officeDocumentId 不同）：计划里的 anchorId 属于另一份文档，全都不成立；
+ * - 同一文档但内容变了（版本不同）：anchorId 指向的段落可能已经偏移。
+ *
+ * 混成一句"文档已变化"会让用户以为是并发编辑，而实际上他可能只是切换了文档。
+ */
+export function checkDocumentIdentity(plan: EditPlan, session: OfficeDocumentSession): string | null {
+  if (plan.documentId && session.officeDocumentId && plan.documentId !== session.officeDocumentId) {
+    return (
+      "这份计划是为另一份文档生成的，已拒绝执行。" +
+      `（计划针对 ${shortName(plan.documentId)}，当前是 ${shortName(session.officeDocumentId)}）`
+    );
+  }
+  if (session.readOnly) {
+    return "文档当前为只读（实时读回），无法修改。";
+  }
+  if (session.observedVersion !== plan.expectedCurrentVersion) {
+    return (
+      "文档在计划生成后发生了变化，计划已失效，拒绝执行。请重新描述需求以生成新计划。" +
+      `（计划基于 ${plan.expectedCurrentVersion.slice(0, 20)}…，当前为 ${session.observedVersion.slice(0, 20)}…）`
+    );
+  }
+  return null;
+}
+
+/** 文档标识可能是完整路径，报错里只显示文件名即可。 */
+function shortName(id: string): string {
+  const parts = id.split(/[\\/]/);
+  return parts[parts.length - 1] || id;
+}
+
+/** 单个操作的执行结果。 */
+export interface OperationResult {
+  operationId: string;
+  tool: string;
+  ok: boolean;
+  error?: { code: string; message: string };
+  durationMs: number;
+  /**
+   * 这次操作的「成功了但你需要知道」。
+   *
+   * 为什么必须带上：工具执行器已经产出了 warnings（上标与下标互斥被忽略、
+   * 读回文本不符、样式名不一致…），但计划执行层之前**直接丢掉了它们**。
+   * 用户在计划卡片上看到「5 个操作全部成功」，而其中一个的上标其实没设成。
+   */
+  warnings?: string[];
+  /**
+   * 读回校验的结论。passed=false 意味着「改了但没改对」，
+   * 比直接失败更危险——不显示的话用户会以为成功了。
+   */
+  verification?: VerificationResult;
+  /**
+   * 这个操作实际产生了多少个 Word 撤销步。
+   *
+   * 为什么需要单独记：一个 `format_text` 操作带 12 个锚点时，
+   * 执行器会做 12 次 `Word.run` 写入——也就是 12 个撤销步。
+   * 而"操作数"是 1。撤销按操作数回退只会退掉最后一段，
+   * 剩下 11 段留在文档里，用户以为已经全部撤回。
+   */
+  undoSteps?: number;
+}
+
+/** 整个计划的执行结果。 */
+export interface ExecutionResult {
+  ok: boolean;
+  applied: number;
+  total: number;
+  results: OperationResult[];
+  /** 失败时停在哪个操作上；成功时为 null。 */
+  stoppedAt: string | null;
+  message: string;
+  /**
+   * 这次执行共产生多少个 Word 撤销步。
+   *
+   * 与 `applied`（成功的操作数）不同：一个操作可能包含多次写入。
+   * 「操作记录」里的撤销按钮必须用这个数字，否则会漏退。
+   */
+  undoSteps?: number;
+  /**
+   * 执行前采集的快照 ID（没有则为 null）。
+   *
+   * UI 用它决定要不要显示"恢复到此快照"：没有快照时显示那个按钮是骗人的。
+   */
+  snapshotId?: string | null;
+}
+
+/**
+ * 执行计划。
+ *
+ * 前置校验（顺序即优先级，任何一条不满足都整体拒绝）：
+ * 1. 计划必须有 exact-plan 授权且哈希未变（否则等于执行了用户没批准的内容）；
+ * 2. 文档必须可写；
+ * 3. **文档版本必须与计划生成时一致**（否则 anchorId 可能已指向别的段落）；
+ * 4. 每个操作的工具必须存在。
+ *
+ * 第 3 条是最容易漏的一条：它不会报错，只会让修改落到错误的位置，
+ * 而读回校验看的是自己刚写进去的内容，所以还会"通过"。
+ */
+export async function executePlan(
+  plan: EditPlan,
+  ctx: ToolExecutionContext,
+  options: {
+    /**
+     * 试运行：把每个写操作的 dryRun 强制打开，不碰文档。
+     *
+     * 为什么值得有这个模式：用户在点「批准并执行」之前只能看到
+     * "改 12 个段落"这种摘要，看不到**会改成什么样**。
+     * dryRun 让所有写工具走同一条代码路径但停在写入之前，
+     * 于是可以给出真实的 before 值——而不是让模型自己复述一遍。
+     */
+    dryRun?: boolean;
+  } = {},
+): Promise<ExecutionResult> {
+  const results: OperationResult[] = [];
+  const dryRun = options.dryRun === true;
+
+  // 1) 授权校验——这是整个流程里最关键的一次检查。
+  if (!isPlanStillApproved(plan)) {
+    return {
+      ok: false,
+      applied: 0,
+      total: plan.operations.length,
+      results,
+      stoppedAt: null,
+      message: "计划未获批准或已在批准后被修改，拒绝执行。请重新确认计划。",
+    };
+  }
+
+  /*
+   * 1.5) 结构性冲突：纯计划属性，不依赖文档状态，所以放在读文档之前。
+   *
+   * 计划里的 anchorId 是 `p_<paragraphIndex>` —— 段落**下标**。
+   * 一旦执行了 delete_range（删掉若干段），它后面所有段落的下标都会前移，
+   * 于是计划里剩下那些操作指向的已经不是原来的段落了。
+   *
+   * 而逐操作校验用的是**计划生成时**的锚点快照，它不会随执行而更新——
+   * 校验通过，写下去却改错了地方。读回校验看的是刚写进去的内容，所以还会"通过"。
+   *
+   * 这类错误在界面上完全看不出来：用户批准的计划写着"删第 5 段、加粗第 20 段"，
+   * 执行后第 5 段确实删了，而"第 20 段"已经是原来的第 21 段。
+   */
+  {
+    const mutating = plan.operations.filter((op) => op.mutating);
+    /*
+     * 判断"会不会移动后续段落下标"而不是"是不是 delete_range"：
+     * insert_text / replace_selection 插入含换行的文本同样会增加段落数。
+     * 只看 delete_range 会漏掉这两种。
+     */
+    const hasStructural = mutating.some((op) =>
+      shiftsParagraphIndexes({ tool: op.tool, arguments: op.arguments }),
+    );
+    if (hasStructural && mutating.length > 1) {
+      return {
+        ok: false,
+        applied: 0,
+        total: plan.operations.length,
+        results,
+        stoppedAt: null,
+        message:
+          "这份计划里同时包含删除段落和其他修改。删除会让后面所有段落的下标前移，" +
+          "其余操作原本指向的段落就变了——执行下去会改错地方。" +
+          "请先单独执行删除，再基于最新的文档内容重新描述剩下的修改。",
+      };
+    }
+  }
+
+  // 2) 只读文档不能写。
+  if (ctx.host.readOnly) {
+    return {
+      ok: false,
+      applied: 0,
+      total: plan.operations.length,
+      results,
+      stoppedAt: null,
+      message: "当前文档为只读，无法修改。",
+    };
+  }
+
+  /*
+   * 3) 实时刷新会话状态。
+   *
+   * 为什么必须 refresh：observedVersion 与 readOnly 只在 refresh 时更新。
+   * 不刷新就等于拿旧值比旧值——版本校验会永远通过，等于没有校验。
+   *
+   * 没有 tracker 时直接拒绝，而不是跳过校验：
+   * "拿不到当前状态"与"当前状态没问题"是两件完全不同的事，
+   * 前者下继续写入等于蒙着眼睛改文档。
+   */
+  if (!ctx.sessionTracker) {
+    return {
+      ok: false,
+      applied: 0,
+      total: plan.operations.length,
+      results,
+      stoppedAt: null,
+      message: "文档会话尚未就绪，无法校验版本，已拒绝执行。请等待文档加载完成后重试。",
+    };
+  }
+  try {
+    await ctx.sessionTracker.refresh();
+  } catch (error) {
+    return {
+      ok: false,
+      applied: 0,
+      total: plan.operations.length,
+      results,
+      stoppedAt: null,
+      message: `无法读取文档当前状态，已中止执行（避免在未知状态上写入）：${(error as Error).message}`,
+    };
+  }
+
+  /*
+   * 4) 策略引擎判定——这是"批准的计划"与"实际文档"之间的完整闸门。
+   *
+   * 用 packages/engine 的 PolicyEngine 而不是手写 if 链：它是九步判定的契约实现
+   * （只读 → 文档身份/版本 → 授权哈希 → 范围 → 风险上限 → 保护区域
+   * → 高风险确认 → 预算），顺序本身是契约的一部分，且有 26 个单测覆盖。
+   *
+   * 之前执行路径完全没有这一步：checkWritable() 写好了、也有单测，
+   * 但从来没有人调用它。计划在生成后如果文档被改过（用户自己改、或另一个程序改），
+   * anchorId 指向的已经是别的段落，执行下去就改错地方——
+   * 而读回校验看的是自己刚写进去的内容，所以还会"通过"。
+   *
+   * 这里对**每个写操作**逐一判定，而不是只看计划整体：
+   * 保护区域与目标锚点是逐操作的，只看整体会漏掉"某一步命中了参考文献区"。
+   */
+  const session = ctx.sessionTracker.current;
+
+  /*
+   * 计划级判定：文档身份与版本。
+   *
+   * 为什么在逐操作判定之前还要单独做一次：逐操作判定只覆盖"有写操作"的计划，
+   * 而"计划针对的是另一份文档"这种错误应该在任何情况下都被拦下，
+   * 且它的报错信息比逐操作判定更准确（后者会说"版本不一致"，但真正的问题是换了文档）。
+   */
+  const identityIssue = checkDocumentIdentity(plan, session);
+  if (identityIssue) {
+    return { ok: false, applied: 0, total: plan.operations.length, results, stoppedAt: null, message: identityIssue };
+  }
+
+  const mutatingOperations = plan.operations.filter((op) => op.mutating);
+
+  /*
+   * 保护区未知时不能执行写操作（fail-closed）。
+   *
+   * 第五十九轮把「扫描失败」和「确认没有保护区」在界面上分开了，
+   * 但执行层仍然直接拿 plan.protectedRegions 去做判定——
+   * 扫描失败时它是空数组，PolicyEngine 的第 6 步因此永远不命中，
+   * 参考文献区会被当作普通正文改写。
+   *
+   * 界面提示只是知情权，执行层拦截才是保护。
+   */
+  if (mutatingOperations.length > 0 && !plan.protectedRegionsKnown) {
+    return {
+      ok: false,
+      applied: 0,
+      total: plan.operations.length,
+      results,
+      stoppedAt: null,
+      message:
+        "无法确认受保护区域（参考文献区/页眉页脚等），为避免误改，本次未执行任何修改。" +
+        "请重新生成计划；如果一直失败，请检查文档是否已完整加载。",
+    };
+  }
+
+  for (const operation of mutatingOperations) {
+    const spec = getToolSpec(operation.tool);
+    if (!spec) continue; // 未知工具在下面的逐条执行里会给出更准确的错误。
+
+    const gate = checkPolicy(defaultPolicyEngine, {
+      plan,
+      tool: spec,
+      args: operation.arguments,
+      session,
+      scope: ctx.scope ?? null,
+      protectedRegions: plan.protectedRegions,
+      targetAnchorIds: targetAnchorIdsOf(operation.arguments),
+      operationCountSoFar: results.length,
+    });
+
+    if (!gate.allow) {
+      return {
+        ok: false,
+        applied: 0,
+        total: plan.operations.length,
+        results,
+        stoppedAt: operation.operationId,
+        message: `策略拒绝（${gate.code ?? "Denied"}）：${gate.reason ?? "未通过安全检查"}。未执行任何修改。`,
+      };
+    }
+  }
+
+  /*
+   * 4) 执行前采集快照（安全网）。
+   *
+   * 为什么必须有：Word 的撤销栈只在同一个 Word 会话里有效。
+   * 用户关掉 Word 再打开，撤销栈就空了；旧版 Word 更是根本没有 Document.undo。
+   * 而"任意失败可回滚"是计划 2 的验收标准。
+   *
+   * 采集失败**不阻断执行**：快照是兜底，不是前置条件。
+   * 但失败原因会写进结果消息——"这次没有快照"意味着"失败时只能靠撤销栈"，
+   * 用户有权知道。
+   */
+  let snapshotRef: SnapshotRef | null = null;
+  let snapshotNote: string | null = null;
+  const mutatingCount = plan.operations.filter((op) => op.mutating).length;
+  /*
+   * 试运行不写文档，也就没有"执行前状态"需要保存——拍快照纯属浪费。
+   * 用户关闭「持久化快照」时同样跳过：那是隐私开关，必须真的生效。
+   */
+  const snapshotsEnabled = ctx.persistSnapshots !== false;
+  if (!dryRun && snapshotsEnabled && mutatingCount > 0 && ctx.snapshot) {
+    const captured = await captureDocumentSnapshot({
+      txId: plan.planId,
+      options: { gateway: ctx.snapshot, ...(ctx.signal ? { signal: ctx.signal } : {}) },
+    });
+    snapshotRef = captured.ref;
+    if (!captured.ref) snapshotNote = captured.error;
+  } else if (!dryRun && !snapshotsEnabled && mutatingCount > 0) {
+    snapshotNote = "你在设置里关闭了「持久化快照」";
+  }
+
+  // 5) 逐条执行，遇到失败立即停止。
+  for (const operation of plan.operations) {
+    if (ctx.signal?.aborted) {
+      const applied = results.filter((r) => r.ok).length;
+      /*
+       * 取消也要回滚。
+       *
+       * 用户点"取消"的意思是"别改了"，不是"改到一半就停在这里"。
+       * 把半成品留在文档里，用户还得自己去判断哪几处已经被改了。
+       */
+      const rollback = applied > 0 ? await rollbackApplied(ctx, sumUndoSteps(results)) : { ok: true, message: "" };
+      return {
+        ok: false,
+        applied,
+        total: plan.operations.length,
+        results,
+        stoppedAt: operation.operationId,
+        message: rollback.ok
+          ? `执行被取消${applied > 0 ? `，已回滚 ${applied} 处修改` : ""}。`
+          : `执行被取消，但回滚失败（${rollback.message}）。已完成的 ${applied} 处修改可能仍在文档中，请用 Ctrl+Z 检查。${recoveryNoteOf(snapshotRef, snapshotNote)}`,
+      };
+    }
+
+    const spec = getToolSpec(operation.tool);
+    if (!spec) {
+      results.push({
+        operationId: operation.operationId,
+        tool: operation.tool,
+        ok: false,
+        error: { code: "CapabilityMissing", message: `未知工具 ${operation.tool}` },
+        durationMs: 0,
+      });
+      /*
+       * 未知工具也要回滚。
+       *
+       * 这看起来是"不可能发生的输入"（计划里的工具都来自契约），
+       * 但它恰恰是最需要回滚的情况：说明计划与运行时的工具集不一致，
+       * 已经执行的那几步用的可能是另一套语义，留在文档里毫无意义。
+       */
+      const appliedSoFar = results.filter((r) => r.ok).length;
+      const rollback = appliedSoFar > 0 ? await rollbackApplied(ctx, sumUndoSteps(results)) : { ok: true, message: "" };
+      return {
+        ok: false,
+        applied: appliedSoFar,
+        total: plan.operations.length,
+        results,
+        stoppedAt: operation.operationId,
+        message: rollback.ok
+          ? `工具 ${operation.tool} 不存在，执行中止${appliedSoFar > 0 ? `，已回滚 ${appliedSoFar} 处修改` : ""}。${recoveryNoteOf(snapshotRef, snapshotNote)}`
+          : `工具 ${operation.tool} 不存在，执行中止；回滚失败（${rollback.message}），已完成的 ${appliedSoFar} 处修改可能仍在文档中。${recoveryNoteOf(snapshotRef, snapshotNote)}`,
+        snapshotId: snapshotRef?.snapshotId ?? null,
+      };
+    }
+
+    // 只读操作在计划里出现时直接跳过执行（它们没有副作用，也不该占预算）。
+    if (spec.sideEffect === "read") {
+      results.push({ operationId: operation.operationId, tool: operation.tool, ok: true, durationMs: 0 });
+      continue;
+    }
+
+    const started = Date.now();
+    const result = await executeOperation(operation, ctx, spec, dryRun);
+    results.push({
+      operationId: operation.operationId,
+      tool: operation.tool,
+      ok: result.ok,
+      ...(result.ok ? {} : { error: result.error ?? { code: "Internal", message: "未知错误" } }),
+      durationMs: Date.now() - started,
+      ...(result.ok ? { undoSteps: undoStepsOf(result) } : {}),
+      /*
+       * warnings 与 verification 必须带出去。
+       *
+       * 之前这里只保留了 ok/error/undoSteps，把工具层已经算出来的
+       * 「成功了但你需要知道」整包丢掉了——用户在计划卡片上看到
+       * 「5 个操作全部成功」，而其中一个的上标其实没设成。
+       */
+      ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
+      ...(result.verification ? { verification: result.verification } : {}),
+    });
+
+    if (!result.ok) {
+      const applied = results.filter((r) => r.ok).length;
+      const reason = `第 ${results.length} 个操作（${operation.tool}）失败：${result.error?.message ?? "未知原因"}。`;
+
+      /*
+       * 失败即回滚。
+       *
+       * 计划 2.5 的验收标准是"任意失败可回滚或进入恢复向导"。
+       * 之前这里的做法是"已中止，之前 N 处修改保留在文档中"——
+       * 也就是**把文档留在半改状态**，让用户自己去收拾。
+       * 那在格式类操作上尤其糟糕：改了一半的标题层级，用户根本看不出哪几段改过了。
+       *
+       * 回滚用 Word 自己的撤销栈（Document.undo(times)），不用快照重建文档：
+       * 重建会把用户在这次计划之外的所有编辑一起冲掉。
+       */
+      const rollback = applied > 0 ? await rollbackApplied(ctx, sumUndoSteps(results)) : { ok: true, message: "无已应用的修改，无需回滚。" };
+
+      /*
+       * 回滚失败时给出可操作的下一步，而不是只说"失败了"。
+       * 有快照 → 可以走恢复向导（把执行前的 docx 另存为新文件）；
+       * 没快照 → 只能靠 Word 撤销栈或手动检查。
+       */
+      const recovery = rollback.ok
+        ? "文档已回到执行前状态。"
+        : snapshotRef
+          ? `回滚失败（${rollback.message}）。已保存执行前快照 ${snapshotRef.snapshotId.slice(0, 8)}…，可在「操作记录」里点「恢复到执行前」用快照还原正文。`
+          : `回滚失败（${rollback.message}）。本次未取得快照${snapshotNote ? `（${snapshotNote}）` : ""}，请用 Ctrl+Z 手动检查文档。`;
+
+      return {
+        ok: false,
+        applied,
+        total: plan.operations.length,
+        results,
+        stoppedAt: operation.operationId,
+        message: `${reason}${recovery}`,
+        snapshotId: snapshotRef?.snapshotId ?? null,
+      };
+    }
+  }
+
+  const applied = results.filter((r) => r.ok).length;
+  const undoSteps = sumUndoSteps(results);
+  return {
+    ok: true,
+    applied,
+    total: plan.operations.length,
+    results,
+    stoppedAt: null,
+    undoSteps,
+    message: dryRun
+      ? `试运行完成：${applied} 个操作都能执行，文档未被修改。`
+      : `已执行 ${applied} 个操作（共 ${undoSteps} 次写入）并读回验证。`,
+  };
+}
+
+/**
+ * 回滚已应用的修改。
+ *
+ * 用 Word 的撤销栈而不是"重新应用反向操作"：
+ * - 反向操作需要为每个工具写一份逆变换（改字号的反变换要读回原字号），
+ *   而读回的原值可能已经被前一步改过——越滚越乱；
+ * - 撤销栈是 Word 自己维护的，天然正确。
+ *
+ * 代价是撤销栈只能按"步"回退，粒度是 Office.js 的一次 sync 批次。
+ * 我们的每个写工具恰好是一次批次，所以 applied 步就是 applied 次撤销。
+ */
+export async function rollbackApplied(
+  ctx: ToolExecutionContext,
+  applied: number,
+): Promise<{ ok: boolean; message: string }> {
+  void ctx;
+  try {
+    const result = await undoDocument(applied);
+    /*
+     * 只回滚了一部分 = 没有回滚成功。
+     *
+     * 这一条至关重要：回滚是"失败时我们能撤回"这句承诺的兑现。
+     * 如果只退了 30/50 步就报告"已撤销 30 步"，调用方会说"已回滚"，
+     * 用户以为文档回到执行前了——而实际上还有 20 步的改动留在里面。
+     *
+     * 宁可说"回滚失败，还剩 20 步"，也不能给一个让人安心的错误结论。
+     */
+    if (result.times === 0) {
+      // 一步都没退成：说"0/N 步"没有意义，直接说没有可撤销内容。
+      return { ok: false, message: "Word 没有可撤销的内容（撤销栈可能已被其它操作清空）" };
+    }
+    if (result.truncated) {
+      return {
+        ok: false,
+        message:
+          `只回滚了 ${result.times}/${result.requested} 步——撤销栈里没有更早的记录了。` +
+          `剩下的 ${result.requested - result.times} 步改动仍在文档里，请手动检查。`,
+      };
+    }
+    return result.ok
+      ? { ok: true, message: `已撤销 ${result.times} 步` }
+      : { ok: false, message: "Word 没有可撤销的内容（撤销栈可能已被其它操作清空）" };
+  } catch (error) {
+    // 旧版 Word 没有 Document.undo：如实报告，让用户用 Ctrl+Z。
+    return { ok: false, message: (error as Error).message };
+  }
+}
+
+/**
+ * 失败消息里"还能怎么恢复"的那一句话。
+ *
+ * 抽成统一函数而不是每个分支各写一遍：之前只有"某步执行失败"那条分支
+ * 提到了快照，而"未知工具"与"取消"两条分支完全没说——
+ * 同样的失败，用户能不能恢复取决于撞上哪条分支，这没有道理。
+ */
+export function recoveryNoteOf(snapshotRef: { snapshotId: string } | null, snapshotNote: string | null): string {
+  if (snapshotRef) {
+    return `已保存执行前快照 ${snapshotRef.snapshotId.slice(0, 8)}…，可在「操作记录」里点「恢复到执行前」用快照还原正文。`;
+  }
+  if (snapshotNote) {
+    return `本次没有可用快照（${snapshotNote}），只能用 Word 撤销栈回退；关掉 Word 后撤销栈会清空。`;
+  }
+  return "只能用 Word 撤销栈回退。";
+}
+
+/**
+ * 一次成功操作产生多少个撤销步。
+ *
+ * 约定：写工具在 `data.applied` 里返回**实际写入的次数**（合并多次写入的工具
+ * 用这个数字；单次写入的工具通常不返回，按 1 算）。
+ *
+ * 注意不能直接信 `data.applied`：`format_text` 的 data 形如
+ * `{ before, applied: { bold: true } }`——那里的 applied 是"应用了什么格式"，
+ * 不是数量。只有 number 才是计数。
+ */
+/** 已成功执行的那些操作一共产生了多少个撤销步。 */
+export function sumUndoSteps(results: readonly OperationResult[]): number {
+  return results.reduce((sum, r) => sum + (r.ok ? r.undoSteps ?? 1 : 0), 0);
+}
+
+export function undoStepsOf(result: { data?: unknown }): number {
+  const data = result.data as { applied?: unknown } | null | undefined;
+  if (data && typeof data === "object" && typeof data.applied === "number" && Number.isFinite(data.applied)) {
+    return Math.max(1, Math.floor(data.applied));
+  }
+  return 1;
+}
+
+/** 执行单个操作。抽出来是为了让 executePlan 的失败分支保持线性可读。 */
+async function executeOperation(
+  operation: Operation,
+  ctx: ToolExecutionContext,
+  spec: ReturnType<typeof getToolSpec>,
+  dryRun = false,
+): Promise<ToolResult> {
+  /*
+   * 试运行时强制打开 dryRun。
+   *
+   * 为什么不改计划里的 arguments：计划一旦被批准，它的 planHash 就固定了。
+   * 往 arguments 里塞字段会让哈希变化，isPlanStillApproved 立刻判定"计划被篡改"，
+   * 试运行永远走不通。所以只在调用这一层注入。
+   */
+  const args = dryRun ? { ...operation.arguments, dryRun: true } : operation.arguments;
+  return executeTool(operation.tool, args, ctx, spec ?? undefined);
+}

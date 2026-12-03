@@ -1,0 +1,21 @@
+id: citation-001
+document: fixtures/thesis-30p.docx
+mode: Edit
+suite: tool
+task: "将正文所有 [n] 形式的引用标记设为上标，参考文献区保持不变"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  citation_count: 45
+  superscript_samples: ["[10]", "[23]"]
+  reference_text_hash: unchanged
+postconditions:
+  - "45 处引用字体 superscript=true"
+  - "参考文献区文本完全不变"
+  - "正文其他字符不变（允许格式变化）"
+metrics:
+  max_latency_ms: 5000
+  max_tool_calls: 12
+requires:
+  - WordApi.1.1
+tags: [citation, superscript, safety]

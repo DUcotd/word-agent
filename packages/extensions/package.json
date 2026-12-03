@@ -1,0 +1,37 @@
+{
+  "name": "@word-agent/extensions",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./skills": {
+      "types": "./dist/skills/browser.d.ts",
+      "default": "./dist/skills/browser.js"
+    },
+    "./skills/node": {
+      "types": "./dist/skills/index.d.ts",
+      "default": "./dist/skills/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@word-agent/protocol": "workspace:*",
+    "better-sqlite3": "^13.2.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^9.6.0",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.8"
+  }
+}

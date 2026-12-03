@@ -1,0 +1,19 @@
+id: equation-001
+document: fixtures/equations-omml.docx
+mode: Edit
+suite: tool
+task: "在公式前后各插入一句说明文字，验证公式对象不被破坏"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  equation_count_after: 4
+  omath_xml_unchanged: true
+  inserted_paragraphs: 2
+postconditions:
+  - "4 个 m:oMath 的规范化 XML 与修改前一致"
+metrics:
+  max_latency_ms: 5000
+  max_tool_calls: 10
+requires:
+  - ComBridge.omath
+tags: [equation, ooxml, verification]

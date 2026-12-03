@@ -1,0 +1,19 @@
+id: page-001
+document: fixtures/thesis-30p.docx
+mode: Ask
+suite: layout
+task: "获取文档总页数"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  page_count:
+    min: 25
+    max: 45
+postconditions:
+  - "文档未被修改"
+metrics:
+  max_latency_ms: 4000
+  max_tool_calls: 4
+requires:
+  - Word.Range.pages
+tags: [page, page-count]

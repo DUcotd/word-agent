@@ -1,0 +1,23 @@
+id: read-002
+document: fixtures/thesis-30p.docx
+mode: Ask
+suite: tool
+task: "读取大纲，返回全部一级标题"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  outline_level1:
+    - "第一章 绪论"
+    - "第二章 相关工作"
+    - "第三章 系统设计"
+    - "第四章 实验与评估"
+    - "第五章 结论与展望"
+    - "参考文献"
+postconditions:
+  - "文档未被修改"
+metrics:
+  max_latency_ms: 3000
+  max_tool_calls: 5
+requires:
+  - WordApi.1.1
+tags: [read, outline]

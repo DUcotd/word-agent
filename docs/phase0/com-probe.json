@@ -1,0 +1,136 @@
+{
+  "probedAt": "2026-12-02T11:44:46.9938295+08:00",
+  "host": "PowerShell 5.1.26100.9818 / Word COM 后期绑定",
+  "word": {
+    "version": "16.0",
+    "build": "16.0.20326",
+    "operatingSystem": null,
+    "error": "Argument: '1' should be a System.Management.Automation.PSReference. Use [ref]."
+  },
+  "results": [
+    {
+      "id": "Counts",
+      "fixture": "thesis-30p.docx",
+      "status": "available",
+      "detail": "{\"paragraphs\":497,\"fields\":0,\"bookmarks\":0,\"revisions\":0,\"inlineShapes\":0,\"shapes\":0,\"tables\":0,\"pages\":82}",
+      "value": {
+        "paragraphs": 497,
+        "fields": 0,
+        "bookmarks": 0,
+        "revisions": 0,
+        "inlineShapes": 0,
+        "shapes": 0,
+        "tables": 0,
+        "pages": 82
+      }
+    },
+    {
+      "id": "PageSetup",
+      "fixture": "thesis-30p.docx",
+      "status": "available",
+      "detail": "纸张=7 上=72 左=89.8pt",
+      "value": {
+        "paperSize": 7,
+        "top": 72,
+        "bottom": 72,
+        "left": 89.85,
+        "right": 89.85,
+        "pageWidth": 595.3,
+        "pageHeight": 841.9
+      }
+    },
+    {
+      "id": "RangeInformation",
+      "fixture": "thesis-30p.docx",
+      "status": "available",
+      "detail": "首段 页码=1 纵向=72；末段 页码=82（-1=不可见）",
+      "value": {
+        "firstPage": 1,
+        "firstVertical": 72,
+        "lastPage": 82
+      }
+    },
+    {
+      "id": "PageBreakBefore",
+      "fixture": "thesis-30p.docx",
+      "status": "available",
+      "detail": "True 读回=-1，False 读回=0（-1=True, 0=False），已还原为 0",
+      "value": {
+        "onValue": -1,
+        "offValue": 0,
+        "restored": 0
+      }
+    },
+    {
+      "id": "HiddenBookmark",
+      "fixture": "thesis-30p.docx",
+      "status": "available",
+      "detail": "名称 17 字符，创建成功=True（已删除）",
+      "value": {
+        "nameLength": 17,
+        "created": true
+      }
+    },
+    {
+      "id": "TableRowBreak",
+      "fixture": "table-dense.docx",
+      "status": "available",
+      "detail": "False 读回=0，True 读回=-1（0=False, -1=True），已还原",
+      "value": {
+        "falseValue": 0,
+        "trueValue": -1,
+        "restored": -1
+      }
+    },
+    {
+      "id": "OMaths",
+      "fixture": "equations-omml.docx",
+      "status": "available",
+      "detail": "公式对象数=4",
+      "value": 4
+    },
+    {
+      "id": "ExportPdf",
+      "fixture": "thesis-30p.docx",
+      "status": "unavailable",
+      "detail": "超时 90 秒未返回（该 COM 调用在此文档上挂起）",
+      "value": null
+    },
+    {
+      "id": "UndoRecord",
+      "fixture": "thesis-30p.docx",
+      "status": "available",
+      "detail": "分组修改生效=True，撤销后还原=True",
+      "value": {
+        "applied": true,
+        "undone": true
+      }
+    },
+    {
+      "id": "SaveCopyAs",
+      "fixture": "thesis-30p.docx",
+      "status": "unavailable",
+      "detail": "超时 90 秒未返回（该 COM 调用在此文档上挂起）",
+      "value": null
+    }
+  ],
+  "summary": {
+    "available": 8,
+    "unavailable": 2,
+    "unverified": 0,
+    "total": 10
+  },
+  "note": "两项超时（ExportPdf / SaveCopyAs）在 thesis-30p.docx 上挂起，但在 report-quarterly.docx 上 PDF 导出实测成功（197,462 字节，三个不同目录均成功）。判定为 fixture 相关而非 API 不可用，详见 docs/phase-0-report.md。",
+  "crossCheck": {
+    "exportPdf": {
+      "fixture": "report-quarterly.docx",
+      "status": "available",
+      "evidence": "ExportAsFixedFormat 输出 197,462 字节 PDF；仓库内 .tools/tmp、用户 Documents、%TEMP% 三个目录均成功",
+      "method": "独立 PowerShell 进程 + Wait-Job 45s 超时"
+    },
+    "saveCopyAs": {
+      "status": "unverified",
+      "reason": "在 thesis-30p.docx 与 report-quarterly.docx 上均超时；需要进一步排查（可能是 SaveCopyAs 触发的自动恢复/元数据写入在受限环境下阻塞）"
+    }
+  }
+}

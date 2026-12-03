@@ -1,0 +1,19 @@
+id: read-001
+document: fixtures/thesis-30p.docx
+mode: Ask
+suite: tool
+task: "读取文档基本信息：段落数、表格数、节数"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  paragraph_count: 497
+  table_count: 0
+  section_count: 1
+postconditions:
+  - "文档未被修改（只读任务）"
+metrics:
+  max_latency_ms: 2000
+  max_tool_calls: 3
+requires:
+  - WordApi.1.1
+tags: [read, document-info]

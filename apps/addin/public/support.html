@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Word Agent · 帮助与排查</title>
+    <style>
+      :root { color-scheme: light dark; }
+      body {
+        margin: 0;
+        padding: 32px 24px 64px;
+        font-family: system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        line-height: 1.7;
+        color: #242424;
+        background: #ffffff;
+        max-width: 760px;
+        margin-inline: auto;
+      }
+      h1 { font-size: 22px; margin: 0 0 4px; }
+      h2 { font-size: 15px; margin: 28px 0 8px; padding-bottom: 4px; border-bottom: 1px solid #ebebeb; }
+      p, li { font-size: 13px; }
+      code {
+        font-family: Consolas, "Courier New", monospace;
+        font-size: 12px;
+        background: #f5f5f5;
+        padding: 1px 5px;
+        border-radius: 3px;
+      }
+      pre {
+        background: #f5f5f5;
+        padding: 12px 14px;
+        border-radius: 6px;
+        overflow-x: auto;
+        font-size: 12px;
+      }
+      pre code { background: none; padding: 0; }
+      .lead { color: #616161; font-size: 13px; margin-bottom: 20px; }
+      table { border-collapse: collapse; width: 100%; font-size: 13px; margin: 8px 0; }
+      th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid #ebebeb; vertical-align: top; }
+      th { font-weight: 600; color: #616161; font-size: 12px; }
+      .muted { color: #757575; font-size: 12px; }
+      @media (prefers-color-scheme: dark) {
+        body { color: #e0e0e0; background: #1f1f1f; }
+        code, pre { background: #2b2b2b; }
+        h2, th, td { border-color: #3a3a3a; }
+        .lead, .muted { color: #a0a0a0; }
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Word Agent · 帮助与排查</h1>
+    <p class="lead">这个页面由加载项自己提供，离线也能打开。</p>
+
+    <h2>界面没有出现 / 点按钮没反应</h2>
+    <ul>
+      <li>确认侧载注册还在：重新运行 <code>tools/dev/Install-Addin.ps1</code>。</li>
+      <li>确认开发服务器在跑：<code>https://localhost:3000</code> 能打开。</li>
+      <li>证书必须被信任，否则 WebView2 会拒绝加载页面。运行 <code>tools/dev/New-DevCert.ps1</code> 后重启 Word。</li>
+      <li>Word 需要完全退出再重启，功能区才会刷新。</li>
+    </ul>
+
+    <h2>一直显示"正在连接 Word…"</h2>
+    <p>
+      Office.js 没有加载成功。常见原因是无法访问
+      <code>appsforoffice.microsoft.com</code>（网络限制、代理或 hosts 配置）。
+      在浏览器里直接打开任务窗格地址也会看到这个提示——那不是故障。
+    </p>
+
+    <h2>提示连不上 Gateway</h2>
+    <p>本地 Gateway 是模型请求的中转服务，必须单独启动并保持运行：</p>
+    <pre><code>powershell -ExecutionPolicy Bypass -File tools/dev/Start-Dev.ps1</code></pre>
+    <p class="muted">默认地址 <code>http://127.0.0.1:5178</code>。端口被占用时以启动日志里的实际地址为准，并同步改「设置 → Gateway 地址」。</p>
+
+    <h2>提示没有可用模型</h2>
+    <p>
+      Gateway 在跑，但还没注册模型。到「设置」填 Base URL 与 API Key，
+      或在命令行注册 provider。密钥只保存在本机 Gateway 侧，不会进入浏览器存储。
+    </p>
+
+    <h2>改完文档但没有变化</h2>
+    <table>
+      <thead><tr><th>现象</th><th>原因与处理</th></tr></thead>
+      <tbody>
+        <tr>
+          <td>计划卡片显示"读回校验未通过"</td>
+          <td>写入后读回的值与期望不一致。文档已被修改但结果不对，建议先用「操作记录」里的撤销回退。</td>
+        </tr>
+        <tr>
+          <td>提示"文档在计划生成后发生了变化"</td>
+          <td>生成计划到你点批准之间，文档被改过（你自己改的，或另一个程序改的）。重新描述需求生成新计划即可。</td>
+        </tr>
+        <tr>
+          <td>提示"策略拒绝（保护区域）"</td>
+          <td>目标段落落在参考文献区里。这是有意的保护，避免把条目编号当正文引用处理。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h2>需要更多信息</h2>
+    <p>
+      打开任务窗格 →「诊断」标签页 → 运行诊断 → 导出报告。
+      报告只包含能力矩阵、耗时与错误码，<strong>不包含文档正文</strong>。
+    </p>
+  </body>
+</html>

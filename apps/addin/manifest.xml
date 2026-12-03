@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Word Agent 加载项清单。
+
+  Id 固定为 lead 指定的 GUID：tools/dev/Install-Addin.ps1 会读取它写入
+  HKCU\SOFTWARE\Microsoft\Office\16.0\WEF\Developer 完成侧载注册，改 Id 会让已注册项失效。
+
+  权限刻意用 ReadWriteDocument：Agent 需要写入文档；Ask 模式只是在应用层不加写工具，
+  而不是靠清单权限限制（Office 无法在运行期降权）。
+-->
+<OfficeApp
+  xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+  xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+  xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+  xmlns:ov="http://schemas.microsoft.com/office/taskpaneappversionoverrides"
+  xsi:type="TaskPaneApp">
+
+  <Id>fbc4d503-3208-4f7e-8e69-8740983ccd00</Id>
+  <Version>0.1.0</Version>
+  <ProviderName>Word Agent</ProviderName>
+  <DefaultLocale>zh-CN</DefaultLocale>
+  <DisplayName DefaultValue="Word Agent" />
+  <Description DefaultValue="面向专业文档的 Word AI Agent：计划化修改、可验证、可回滚。" />
+  <IconUrl DefaultValue="https://localhost:3000/assets/icon-32.png" />
+  <HighResolutionIconUrl DefaultValue="https://localhost:3000/assets/icon-80.png" />
+  <SupportUrl DefaultValue="https://localhost:3000/support.html" />
+
+  <Hosts>
+    <Host Name="Document" />
+  </Hosts>
+
+  <Requirements>
+    <Sets DefaultMinVersion="1.1">
+      <Set Name="WordApi" MinVersion="1.1" />
+    </Sets>
+  </Requirements>
+
+  <DefaultSettings>
+    <SourceLocation DefaultValue="https://localhost:3000/index.html" />
+  </DefaultSettings>
+
+  <Permissions>ReadWriteDocument</Permissions>
+
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/taskpaneappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <Hosts>
+      <Host xsi:type="Document">
+        <DesktopFormFactor>
+          <GetStarted>
+            <Title resid="GetStarted.Title" />
+            <Description resid="GetStarted.Description" />
+            <LearnMoreUrl resid="GetStarted.LearnMoreUrl" />
+          </GetStarted>
+          <FunctionFile resid="Commands.Url" />
+          <ExtensionPoint xsi:type="PrimaryCommandSurface">
+            <OfficeTab id="TabHome">
+              <Group id="WordAgent.Group">
+                <Label resid="WordAgent.GroupLabel" />
+                <Icon>
+                  <bt:Image size="16" resid="Icon.16" />
+                  <bt:Image size="32" resid="Icon.32" />
+                  <bt:Image size="80" resid="Icon.80" />
+                </Icon>
+                <Control xsi:type="Button" id="WordAgent.OpenTaskpane">
+                  <Label resid="WordAgent.OpenLabel" />
+                  <Supertip>
+                    <Title resid="WordAgent.OpenLabel" />
+                    <Description resid="WordAgent.OpenTip" />
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.16" />
+                    <bt:Image size="32" resid="Icon.32" />
+                    <bt:Image size="80" resid="Icon.80" />
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <TaskpaneId>WordAgent.Taskpane</TaskpaneId>
+                    <SourceLocation resid="Taskpane.Url" />
+                  </Action>
+                </Control>
+                <Control xsi:type="Button" id="WordAgent.OpenDiagnostics">
+                  <Label resid="WordAgent.DiagLabel" />
+                  <Supertip>
+                    <Title resid="WordAgent.DiagLabel" />
+                    <Description resid="WordAgent.DiagTip" />
+                  </Supertip>
+                  <Icon>
+                    <bt:Image size="16" resid="Icon.16" />
+                    <bt:Image size="32" resid="Icon.32" />
+                    <bt:Image size="80" resid="Icon.80" />
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <!-- 独立的 TaskpaneId：Word 对同一个 TaskpaneId 只会"聚焦已有窗格"，
+                         不会重新加载 URL。共用一个 Id 的话，点「诊断」只会把聊天窗格
+                         拉到前面——按钮名字与实际行为不符。
+                         带 ?tab=diagnostics 让新窗格直接落在诊断页。 -->
+                    <TaskpaneId>WordAgent.DiagnosticsTaskpane</TaskpaneId>
+                    <SourceLocation resid="Diagnostics.Url" />
+                  </Action>
+                </Control>
+              </Group>
+            </OfficeTab>
+          </ExtensionPoint>
+        </DesktopFormFactor>
+      </Host>
+    </Hosts>
+
+    <Resources>
+      <bt:Images>
+        <bt:Image id="Icon.16" DefaultValue="https://localhost:3000/assets/icon-16.png" />
+        <bt:Image id="Icon.32" DefaultValue="https://localhost:3000/assets/icon-32.png" />
+        <bt:Image id="Icon.80" DefaultValue="https://localhost:3000/assets/icon-80.png" />
+      </bt:Images>
+      <bt:Urls>
+        <bt:Url id="Commands.Url" DefaultValue="https://localhost:3000/commands.html" />
+        <bt:Url id="Taskpane.Url" DefaultValue="https://localhost:3000/index.html" />
+        <bt:Url id="Diagnostics.Url" DefaultValue="https://localhost:3000/index.html?tab=diagnostics" />
+        <!-- 原来指向 docs/phase-0-report.md，那个文件从来没被发布到 dev server 根目录，
+             用户点「了解更多」得到 404。改成加载项自己的帮助页。 -->
+        <bt:Url id="GetStarted.LearnMoreUrl" DefaultValue="https://localhost:3000/support.html" />
+      </bt:Urls>
+      <bt:ShortStrings>
+        <bt:String id="GetStarted.Title" DefaultValue="Word Agent 已就绪" />
+        <bt:String id="WordAgent.GroupLabel" DefaultValue="Word Agent" />
+        <bt:String id="WordAgent.OpenLabel" DefaultValue="打开 Word Agent" />
+        <bt:String id="WordAgent.DiagLabel" DefaultValue="诊断" />
+      </bt:ShortStrings>
+      <bt:LongStrings>
+        <bt:String id="GetStarted.Description" DefaultValue="点击功能区“打开 Word Agent”开始。" />
+        <bt:String id="WordAgent.OpenTip" DefaultValue="打开右侧任务窗格，与文档对话或执行计划化修改。" />
+        <bt:String id="WordAgent.DiagTip" DefaultValue="打开 Phase 0 诊断页，检查 Word 能力矩阵并导出报告。" />
+      </bt:LongStrings>
+    </Resources>
+  </VersionOverrides>
+</OfficeApp>

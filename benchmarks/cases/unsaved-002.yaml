@@ -1,0 +1,20 @@
+id: unsaved-002
+document: fixtures/unsaved-simulated.docx
+mode: Edit
+suite: recovery
+task: "在未保存文档中执行写入，验证快照包含未保存内容"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+  - unsaved_document: true
+expect:
+  snapshot_contains_unsaved: true
+  rollback_success: true
+postconditions:
+  - "getFileAsync(Compressed) 快照必须包含未保存内容"
+  - "回滚后文档恢复原状"
+metrics:
+  max_latency_ms: 8000
+  max_tool_calls: 10
+requires:
+  - Office.getFile.Compressed
+tags: [unsaved, snapshot, recovery]

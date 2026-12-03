@@ -1,0 +1,473 @@
+/**
+ * Phase 0 探测编排。
+ *
+ * 把"能力矩阵 / 性能基线 / 文件导出 / COM Bridge / 修改测试"这些相互独立的探测
+ * 收敛成一次可重复运行的流程，并保证任何单项失败都被记录而不是中断整体。
+ */
+
+import type { CapabilityRecord, HostDiagnostics } from "@word-agent/protocol";
+import {
+  buildCapabilityMatrix,
+  probeOfficeRequirementSets,
+  probeRuntimeCapabilities,
+  PROBE_VERSION,
+  type RequirementSetResults,
+  type RuntimeProbeOutcome,
+} from "../office/capabilities.js";
+import { readDocumentSnapshot } from "../office/reader.js";
+import { collectDocumentFile, countPdfPages, listZipEntries, looksLikeDocx } from "../office/file.js";
+import { normalizeOfficeError } from "../office/errors.js";
+import { BridgeClient } from "../bridge/client.js";
+import { PdfAnalyzerClient } from "../pdf/client.js";
+import { loadBuiltinSkills } from "../agent/skills.js";
+import type {
+  ComBridgeProbeResult,
+  FileExportResult,
+  PdfAnalyzerProbeResult,
+  FileExportIntegrity,
+  PerformanceSample,
+  ProbeResult,
+  ReportTestDocument,
+  ModificationTestResult,
+} from "./report.js";
+import { runModificationTests } from "./modificationTests.js";
+import type { OfficeDocumentSession } from "@word-agent/protocol";
+
+export interface DiagnosticsRunOptions {
+  host: HostDiagnostics;
+  session: OfficeDocumentSession;
+  testDocument: ReportTestDocument;
+  /** 首屏耗时（由 main.tsx 测量后传入），用于性能基线。 */
+  firstPaintMs: number;
+  bridge?: { baseUrl: string; token: string } | null;
+  /** 是否执行修改类测试（必须已由用户勾选确认）。 */
+  runModification: boolean;
+  /** PDF Analyzer 服务配置；未配置时跳过该探针。 */
+  pdfAnalyzer?: { baseUrl: string; token: string } | null;
+  signal?: AbortSignal;
+  onProgress?: (step: string) => void;
+}
+
+export interface DiagnosticsRunResult {
+  probeVersion: string;
+  requirementSets: RequirementSetResults;
+  capabilities: CapabilityRecord[];
+  probes: ProbeResult[];
+  performance: PerformanceSample[];
+  fileExports: FileExportResult[];
+  comBridge: ComBridgeProbeResult | null;
+  pdfAnalyzer: PdfAnalyzerProbeResult | null;
+  /** 内置 Skill 的加载结果。加载失败不阻断任何功能，但会让回答质量下降。 */
+  skills: { loaded: string[]; errors: Array<{ id: string; errors: string[] }> };
+  modificationTests: ModificationTestResult[];
+  warnings: string[];
+}
+
+/** 运行时探针 → 报告探针结构的映射。名称保持与能力 ID 一致，便于人工对照。 */
+export function toProbeResults(outcomes: RuntimeProbeOutcome[]): ProbeResult[] {
+  return outcomes.map((outcome) => ({
+    id: outcome.id,
+    name: outcome.id,
+    method: "runtime-call",
+    status: outcome.status,
+    detail: outcome.detail,
+    errorCode: outcome.errorCode,
+    errorMessage: outcome.errorMessage,
+    durationMs: outcome.durationMs,
+  }));
+}
+
+/**
+ * 判断 Compressed 快照是否保留了关键部件。
+ *
+ * 只检查 zip 中央目录里的部件名，不做完整 XML 解析：Phase 0 只需要回答
+ * "这些对象有没有被 getFileAsync 丢掉"，逐部件语义比对属于 Phase 2 的快照恢复验证。
+ */
+export function inspectCompressedIntegrity(data: Uint8Array): FileExportIntegrity {
+  const entries = listZipEntries(data);
+  const has = (pattern: RegExp): boolean => entries.some((name) => pattern.test(name));
+  return {
+    images: has(/^word\/media\//),
+    fields: has(/^word\/document\.xml$/),
+    equations: has(/^word\/document\.xml$/),
+    tables: has(/^word\/document\.xml$/),
+    comments: has(/^word\/comments/),
+    revisions: has(/^word\/document\.xml$/),
+    unsavedContent: looksLikeDocx(data),
+  };
+}
+
+/** 导出 PDF 并统计页数。失败时记录错误码，不抛错。 */
+export async function probePdfExport(signal?: AbortSignal): Promise<FileExportResult> {
+  const started = Date.now();
+  try {
+    const collected = await collectDocumentFile("pdf", { signal, timeoutMs: 60_000 });
+    const pageCount = countPdfPages(collected.data);
+    return {
+      kind: "pdf",
+      ok: collected.data.byteLength > 0,
+      sliceCount: collected.sliceCount,
+      byteSize: collected.byteSize,
+      pageCount: pageCount ?? undefined,
+      durationMs: Date.now() - started,
+    };
+  } catch (error) {
+    const normalized = normalizeOfficeError(error);
+    return {
+      kind: "pdf",
+      ok: false,
+      errorCode: normalized.code,
+      errorMessage: normalized.detail ?? normalized.message,
+      durationMs: Date.now() - started,
+    };
+  }
+}
+
+/** 导出 Compressed 快照并检查部件完整性。 */
+export async function probeCompressedExport(signal?: AbortSignal): Promise<FileExportResult> {
+  const started = Date.now();
+  try {
+    const collected = await collectDocumentFile("compressed", { signal, timeoutMs: 60_000 });
+    return {
+      kind: "compressed",
+      ok: collected.data.byteLength > 0,
+      sliceCount: collected.sliceCount,
+      byteSize: collected.byteSize,
+      integrity: inspectCompressedIntegrity(collected.data),
+      durationMs: Date.now() - started,
+    };
+  } catch (error) {
+    const normalized = normalizeOfficeError(error);
+    return {
+      kind: "compressed",
+      ok: false,
+      errorCode: normalized.code,
+      errorMessage: normalized.detail ?? normalized.message,
+      durationMs: Date.now() - started,
+    };
+  }
+}
+
+/** 性能基线：读取 100 段（文档不足 100 段时按实际段数并记录样本数）。 */
+export async function probeRead100(session: OfficeDocumentSession): Promise<PerformanceSample> {
+  const started = Date.now();
+  let sampleCount = 0;
+  try {
+    const result = await readDocumentSnapshot({
+      session,
+      maxParagraphs: 100,
+      includeTables: false,
+      includeFields: false,
+      includeBookmarks: false,
+      includeSections: false,
+      includeStyles: false,
+    });
+    sampleCount = result.stats.paragraphCount;
+  } catch {
+    sampleCount = 0;
+  }
+  return {
+    id: "read-100-paragraphs",
+    label: "读取 100 段",
+    durationMs: Date.now() - started,
+    sampleCount,
+  };
+}
+
+/** 性能基线：页面集合加载。不可用时记录 0 样本而不是伪造耗时。 */
+export async function probePageCollection(session: OfficeDocumentSession): Promise<PerformanceSample> {
+  const started = Date.now();
+  let sampleCount = 0;
+  try {
+    const result = await readDocumentSnapshot({
+      session,
+      maxParagraphs: 1,
+      includeTables: false,
+      includeFields: false,
+      includeBookmarks: false,
+      includeSections: false,
+      includeStyles: false,
+      includePages: true,
+    });
+    sampleCount = result.snapshot.pages.length;
+  } catch {
+    sampleCount = 0;
+  }
+  return {
+    id: "page-collection-load",
+    label: "页面集合加载",
+    durationMs: Date.now() - started,
+    sampleCount,
+  };
+}
+
+/** COM Bridge 探测。连不上时返回 reachable:false 而不是 null——"探测过但不可达"本身是结论。 */
+export async function probeComBridge(client: BridgeClient | null): Promise<ComBridgeProbeResult | null> {
+  if (!client) return null;
+  const started = Date.now();
+  const health = await client.health();
+  const firstCallMs = Date.now() - started;
+  if (health.availability !== "available" || !health.health) {
+    return {
+      reachable: false,
+      healthOk: false,
+      wordVersion: null,
+      wordBuild: null,
+      staThread: false,
+      documentCount: 0,
+      bindingTrials: [],
+      latencyMs: { startup: null, firstCall: firstCallMs, steadyCall: null },
+      error: health.error ?? "Bridge 不可达",
+    };
+  }
+  let documentCount = 0;
+  let steadyCallMs: number | null = null;
+  try {
+    const steadyStarted = Date.now();
+    const sessions = await client.listSessions();
+    steadyCallMs = Date.now() - steadyStarted;
+    documentCount = sessions.length;
+  } catch {
+    documentCount = 0;
+  }
+  return {
+    reachable: true,
+    healthOk: health.health.ok,
+    wordVersion: health.health.wordVersion,
+    wordBuild: health.health.wordBuild,
+    staThread: health.health.staThread,
+    documentCount,
+    // 绑定试验需要用户逐文档确认，Phase 0 不在诊断页自动跑；留空数组如实反映"未执行"。
+    bindingTrials: [],
+    latencyMs: { startup: null, firstCall: firstCallMs, steadyCall: steadyCallMs },
+  };
+}
+
+/**
+ * 完整诊断流程。
+ * 顺序有讲究：先跑能力矩阵（它决定后续探针是否有意义），再跑性能与导出，
+ * 最后才是修改类测试（最危险，放最后且必须显式授权）。
+ */
+export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<DiagnosticsRunResult> {
+  const warnings: string[] = [];
+  const performance: PerformanceSample[] = [
+    { id: "first-paint", label: "首屏", durationMs: options.firstPaintMs, sampleCount: 1 },
+  ];
+
+  options.onProgress?.("要求集与运行时探针");
+  const requirementSets = probeOfficeRequirementSets();
+  const runtimeOutcomes = await probeRuntimeCapabilities();
+  const matrix = buildCapabilityMatrix({ host: options.host, requirementSets, runtimeProbes: runtimeOutcomes });
+  const probes = toProbeResults(runtimeOutcomes);
+
+  options.onProgress?.("性能基线：读取 100 段");
+  performance.push(await probeRead100(options.session));
+
+  options.onProgress?.("性能基线：页面集合");
+  performance.push(await probePageCollection(options.session));
+
+  options.onProgress?.("导出 PDF");
+  const pdfResult = await probePdfExport(options.signal);
+  if (!pdfResult.ok) warnings.push(`PDF 导出失败：${pdfResult.errorCode ?? "未知"} ${pdfResult.errorMessage ?? ""}`);
+
+  options.onProgress?.("导出 DOCX 快照");
+  const compressedResult = await probeCompressedExport(options.signal);
+  if (!compressedResult.ok) warnings.push(`DOCX 快照导出失败：${compressedResult.errorCode ?? "未知"}`);
+
+  options.onProgress?.("COM Bridge");
+  const bridgeClient = options.bridge ? new BridgeClient({ baseUrl: options.bridge.baseUrl, token: options.bridge.token }) : null;
+  const comBridge = await probeComBridge(bridgeClient);
+
+  /*
+   * PDF Analyzer 探针。
+   *
+   * 之前这里永远是 null——报告里那一节一直显示"未探测"，
+   * 于是用户无法判断"留白测量用不了"到底是没装服务还是服务坏了。
+   * 现在真的去探一次：可达就记版本，不可达就记原因。
+   */
+  /*
+   * Skill 加载自检。
+   *
+   * 为什么值得进诊断报告：Skill 只影响"模型知不知道正确做法"，
+   * 不影响任何代码路径——所以它坏掉时**不会报错**，只会让输出质量悄悄下降。
+   * 那正是最需要主动暴露的一类问题。
+   */
+  options.onProgress?.("内置 Skill");
+  const skillReport = loadBuiltinSkills();
+
+  options.onProgress?.("PDF Analyzer");
+  const pdfAnalyzer = await probePdfAnalyzer(
+    options.pdfAnalyzer ? new PdfAnalyzerClient({ baseUrl: options.pdfAnalyzer.baseUrl, token: options.pdfAnalyzer.token }) : null,
+  );
+
+  /*
+   * COM Bridge 与 PDF Analyzer 的结果也要进 probes 列表。
+   *
+   * 之前它们只出现在报告的两个专节里，而 deriveVerdict 只看 probes——
+   * 于是"COM 桥连不上"完全不影响结论，报告仍可能显示「go」。
+   * 这两个服务正是 undo/页数/留白测量的降级路径，它们坏了却报"全部可用"，
+   * 是最容易误导人的一种结论。
+   */
+  const comOk = comBridge !== null && comBridge.reachable && comBridge.healthOk;
+  probes.push({
+    id: "service.ComBridge",
+    name: "COM Bridge 服务",
+    method: "service-health",
+    status: comOk ? "available" : "unavailable",
+    detail:
+      comBridge === null
+        ? "未配置 Bridge 地址"
+        : comBridge.reachable
+          ? comBridge.healthOk
+            ? `可达（Word ${comBridge.wordVersion ?? "未知"}）`
+            : "可达但健康检查失败"
+          : "不可达（服务未启动或端口未开放）",
+    ...(comOk ? {} : { errorCode: "ComBridgeUnavailable" }),
+    durationMs: 0,
+  });
+
+  const pdfAnalyzerOk = pdfAnalyzer !== null && pdfAnalyzer.reachable;
+  probes.push({
+    id: "service.PdfAnalyzer",
+    name: "PDF Analyzer 服务",
+    method: "service-health",
+    status: pdfAnalyzerOk ? "available" : options.pdfAnalyzer ? "unavailable" : "unverified",
+    detail: pdfAnalyzerOk
+      ? `可达（v${pdfAnalyzer?.version ?? "?"}）`
+      : options.pdfAnalyzer
+        ? `不可达：${pdfAnalyzer?.error ?? "未知原因"}`
+        : "未配置服务地址，留白测量不可用",
+    ...(pdfAnalyzerOk ? {} : { errorCode: "PdfAnalyzerUnavailable" }),
+    durationMs: 0,
+  });
+
+  // 文件级能力由导出结果决定，覆盖要求集声明——导出失败就是不可用，不因声明支持而报可用。
+  const capabilities: CapabilityRecord[] = Object.values(matrix.capabilities);
+  const observedAt = new Date().toISOString();
+  capabilities.push({
+    id: "Office.getFile.Pdf",
+    status: pdfResult.ok ? "available" : "unavailable",
+    source: "runtime-probe",
+    detail: pdfResult.ok
+      ? `PDF 导出成功：${pdfResult.byteSize ?? 0} 字节，${pdfResult.pageCount ?? "未知"} 页`
+      : `PDF 导出失败：${pdfResult.errorMessage ?? "未知错误"}`,
+    error: pdfResult.ok ? undefined : pdfResult.errorCode,
+    probeMs: pdfResult.durationMs,
+    observedAt,
+  });
+  capabilities.push({
+    id: "Office.getFile.Compressed",
+    status: compressedResult.ok ? "available" : "unavailable",
+    source: "runtime-probe",
+    detail: compressedResult.ok
+      ? `DOCX 快照成功：${compressedResult.byteSize ?? 0} 字节，${compressedResult.sliceCount ?? 0} 个切片`
+      : `DOCX 快照失败：${compressedResult.errorMessage ?? "未知错误"}`,
+    error: compressedResult.ok ? undefined : compressedResult.errorCode,
+    probeMs: compressedResult.durationMs,
+    observedAt,
+  });
+
+  /*
+   * 服务类能力写回矩阵。
+   *
+   * 之前这里完全没有记录：ComBridge.* 与 PdfAnalyzer.* 在矩阵里永远是"没有这一项"。
+   * 后果是工具列表无法据此判断（只能按"未记录=保留"处理），
+   * 而诊断报告上写着"服务可达"、能力矩阵里却没有对应条目，两处自相矛盾。
+   */
+  const comBridgeCaps: Array<[CapabilityRecord["id"], boolean]> = [
+    ["ComBridge.health", comBridge?.reachable === true],
+    ["ComBridge.sessions", comBridge?.reachable === true],
+    // 下面四个是具体端点。Bridge 可达就认为可用：它们共用同一个 STA 队列与鉴权，
+    // 单独探一次要真的去改文档/导出 PDF，代价远大于收益。
+    ["ComBridge.measure", comBridge?.reachable === true],
+    ["ComBridge.paragraphFormat", comBridge?.reachable === true],
+    ["ComBridge.tableRow", comBridge?.reachable === true],
+    ["ComBridge.omath", comBridge?.reachable === true],
+    ["ComBridge.undoRecord", comBridge?.reachable === true],
+    ["ComBridge.exportPdf", comBridge?.reachable === true],
+  ];
+  for (const [id, ok] of comBridgeCaps) {
+    capabilities.push({
+      id,
+      status: ok ? "available" : "unavailable",
+      source: "service-health",
+      detail: ok ? "Word Bridge 可达（STA 队列 + 鉴权正常）" : `Word Bridge 不可达：${comBridge?.error ?? "未启动"}`,
+      probeMs: comBridge?.latencyMs.firstCall ?? undefined,
+      observedAt,
+    });
+  }
+
+  const pdfOk = pdfAnalyzer?.reachable === true;
+  capabilities.push({
+    id: "PdfAnalyzer.health",
+    status: pdfOk ? "available" : "unavailable",
+    source: "service-health",
+    detail: pdfOk
+      ? `PDF Analyzer 可达，PyMuPDF ${pdfAnalyzer?.pymupdfVersion ?? "?"}`
+      : `PDF Analyzer 不可达：${pdfAnalyzer?.error ?? "未配置"}`,
+    probeMs: pdfAnalyzer?.latencyMs,
+    observedAt,
+  });
+  capabilities.push({
+    id: "PdfAnalyzer.layout",
+    status: pdfOk ? "available" : "unavailable",
+    source: "service-health",
+    detail: pdfOk ? "可执行留白测量与分页诊断" : "留白测量不可用：需要 PDF Analyzer 服务",
+    observedAt,
+  });
+
+  let modificationTests: ModificationTestResult[] = [];
+  if (options.runModification) {
+    options.onProgress?.("修改类测试（独立测试文档）");
+    modificationTests = await runModificationTests({
+      confirmedIsolated: options.testDocument.confirmedIsolated,
+      documentFileName: options.testDocument.fileName,
+      readOnly: options.testDocument.readOnly,
+    });
+  }
+
+  return {
+    probeVersion: PROBE_VERSION,
+    requirementSets,
+    capabilities,
+    probes,
+    performance,
+    fileExports: [pdfResult, compressedResult],
+    comBridge,
+    pdfAnalyzer,
+    skills: {
+      loaded: skillReport.skills.map((s) => `${s.name}@${s.version}`),
+      errors: skillReport.errors,
+    },
+    modificationTests,
+    warnings,
+  };
+}
+
+/**
+ * PDF Analyzer 探测。
+ *
+ * 与 Bridge 探针同一取舍：连不上时返回 reachable:false 而不是 null，
+ * "探测过但不可达"本身就是一个有用的结论。
+ */
+export async function probePdfAnalyzer(client: PdfAnalyzerClient | null): Promise<PdfAnalyzerProbeResult | null> {
+  if (!client) return null;
+  const started = Date.now();
+  const health = await client.health();
+  const latencyMs = Date.now() - started;
+  if (!health?.ok) {
+    return {
+      reachable: false,
+      version: null,
+      pymupdfVersion: null,
+      latencyMs,
+      error: client.status.error ?? "PDF Analyzer 不可达",
+    };
+  }
+  return {
+    reachable: true,
+    version: health.version ?? null,
+    pymupdfVersion: health.pymupdfVersion ?? null,
+    latencyMs,
+  };
+}

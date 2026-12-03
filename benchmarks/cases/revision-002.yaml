@@ -1,0 +1,18 @@
+id: revision-002
+document: fixtures/tracked-changes.docx
+mode: Ask
+suite: tool
+task: "统计文档中的修订数量与作者"
+preconditions:
+  - document_version: "sha256:pending-real-host"
+expect:
+  revision_count: 4
+  revision_authors: ["Reviewer"]
+postconditions:
+  - "文档未被修改"
+metrics:
+  max_latency_ms: 3000
+  max_tool_calls: 5
+requires:
+  - WordApi.1.1
+tags: [revision, read]
