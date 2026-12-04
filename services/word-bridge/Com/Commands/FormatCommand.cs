@@ -1,3 +1,4 @@
+using WordBridge.Com;
 using WordBridge.Models;
 
 namespace WordBridge.Com.Commands;
@@ -18,6 +19,9 @@ public sealed class FormatCommand : IWordCommand<FormatResponse>
     }
 
     public string Name => "doc.format";
+
+    /// <summary>本次执行后读回的文档指纹；调用方可据此推进自己的版本号。</summary>
+    public string? ObservedFingerprint { get; private set; }
 
     public FormatResponse Execute(object document)
     {
@@ -45,6 +49,10 @@ public sealed class FormatCommand : IWordCommand<FormatResponse>
         applied += ApplyParagraphFormats(document, changed, rejected);
         applied += ApplyTableRowFormats(document, changed, rejected);
 
+        // 写后读回指纹：调用方用它推进 expectedCurrentVersion，
+        // 否则"自己的合法修改"会被下一步误判成外部改动。
+        ObservedFingerprint = DocumentResolver.FingerprintOf(document);
+
         return new FormatResponse
         {
             Ok = rejected.Count == 0,
@@ -52,12 +60,16 @@ public sealed class FormatCommand : IWordCommand<FormatResponse>
             DryRun = _request.DryRun,
             ChangedNodes = changed,
             Rejected = rejected.Count > 0 ? rejected : null,
+            ObservedFingerprint = ObservedFingerprint,
         };
     }
 
     private int ApplyParagraphFormats(object document, List<string> changed, List<RejectedChange> rejected)
     {
-        if (_request.ParagraphFormat is null || _request.ParagraphFormat.Count == 0)
+        // 别名合并后才是"这一批到底要改什么"：契约名 paragraphFormat 与
+        // 侧栏历史名 paragraphs 在这里收敛成同一份。
+        var paragraphFormat = _request.EffectiveParagraphFormat;
+        if (paragraphFormat is null || paragraphFormat.Count == 0)
         {
             return 0;
         }
@@ -69,7 +81,7 @@ public sealed class FormatCommand : IWordCommand<FormatResponse>
             paragraphs = ComBridge.Get(document, "Paragraphs");
             var total = paragraphs is null ? 0 : ComBridge.GetInt(paragraphs, "Count");
 
-            foreach (var change in _request.ParagraphFormat)
+            foreach (var change in paragraphFormat)
             {
                 if (change.ParagraphIndex < 1 || change.ParagraphIndex > total)
                 {
@@ -159,7 +171,8 @@ public sealed class FormatCommand : IWordCommand<FormatResponse>
 
     private int ApplyTableRowFormats(object document, List<string> changed, List<RejectedChange> rejected)
     {
-        if (_request.TableRowFormat is null || _request.TableRowFormat.Count == 0)
+        var tableRowFormat = _request.EffectiveTableRowFormat;
+        if (tableRowFormat is null || tableRowFormat.Count == 0)
         {
             return 0;
         }
@@ -171,7 +184,7 @@ public sealed class FormatCommand : IWordCommand<FormatResponse>
             tables = ComBridge.Get(document, "Tables");
             var tableCount = tables is null ? 0 : ComBridge.GetInt(tables, "Count");
 
-            foreach (var change in _request.TableRowFormat)
+            foreach (var change in tableRowFormat)
             {
                 if (change.TableIndex < 1 || change.TableIndex > tableCount)
                 {

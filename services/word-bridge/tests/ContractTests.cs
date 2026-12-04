@@ -157,6 +157,80 @@ public sealed class ContractTests
         Assert.Equal(false, request.TableRowFormat[0].AllowBreakAcrossPages);
     }
 
+    /// <summary>
+    /// 契约测试必须**用侧栏真实发出的 JSON**，而不是手写一份"应该是对的"。
+    ///
+    /// 之前这条测试手写 paragraphFormat，而侧栏实际发的是 paragraphs——
+    /// 于是"侧栏发错字段"这个 bug 在 52 个通过的契约测试里完全隐形。
+    /// 下面两条用侧栏的两种写法各跑一遍，任何一边被改坏都会失败。
+    /// </summary>
+    [Fact]
+    public void FormatRequestAcceptsSidebarParagraphsAlias()
+    {
+        const string payload = """
+            {"documentId":"d_1a2b","operationKey":"op_uuid","dryRun":false,
+             "paragraphs":[{"paragraphIndex":12,"pageBreakBefore":true,"keepWithNext":true}]}
+            """;
+        var request = JsonSerializer.Deserialize(payload, BridgeJsonContext.Default.FormatRequest);
+        Assert.NotNull(request);
+        Assert.Null(request!.ParagraphFormat);
+        Assert.NotNull(request.Paragraphs);
+        Assert.False(request.HasConflictingParagraphAliases);
+
+        var effective = request.EffectiveParagraphFormat;
+        Assert.NotNull(effective);
+        Assert.Equal(12, effective![0].ParagraphIndex);
+        Assert.True(effective[0].PageBreakBefore);
+    }
+
+    [Fact]
+    public void FormatRequestRejectsConflictingAliases()
+    {
+        const string payload = """
+            {"documentId":"d_1a2b","operationKey":"op_uuid",
+             "paragraphs":[{"paragraphIndex":1,"pageBreakBefore":true}],
+             "paragraphFormat":[{"paragraphIndex":2,"pageBreakBefore":true}]}
+            """;
+        var request = JsonSerializer.Deserialize(payload, BridgeJsonContext.Default.FormatRequest);
+        Assert.NotNull(request);
+        // 两个都给了：必须失败关闭，不能替调用方猜"到底用哪一份"。
+        Assert.True(request!.HasConflictingParagraphAliases);
+        Assert.False(new FormatRequest { Paragraphs = request.Paragraphs }.HasConflictingParagraphAliases);
+    }
+
+    [Fact]
+    public void FormatResponseExposesOkAndRejectedForPartialSuccess()
+    {
+        // 部分生效：ok=false 但 applied>0。客户端必须能看出"改了一半"。
+        var response = new FormatResponse
+        {
+            Ok = false,
+            Applied = 2,
+            DryRun = false,
+            ChangedNodes = new List<string> { "p_1", "p_2" },
+            Rejected = new List<RejectedChange> { new() { Target = "p_99", Reason = "段落索引越界" } },
+        };
+
+        var json = JsonSerializer.Serialize(response, BridgeJsonContext.Default.FormatResponse);
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        Assert.False(root.GetProperty("ok").GetBoolean());
+        Assert.Equal(2, root.GetProperty("applied").GetInt32());
+        Assert.Equal(1, root.GetProperty("rejectedCount").GetInt32());
+        Assert.Equal(1, root.GetProperty("rejected").GetArrayLength());
+        Assert.Equal("p_99", root.GetProperty("rejected")[0].GetProperty("target").GetString());
+    }
+
+    [Fact]
+    public void FormatRequestCarriesExpectedFingerprintForVersionCheck()
+    {
+        const string payload = """
+            {"documentId":"d_1a2b","operationKey":"op_uuid","expectedFingerprint":"sha256:abc"}
+            """;
+        var request = JsonSerializer.Deserialize(payload, BridgeJsonContext.Default.FormatRequest);
+        Assert.Equal("sha256:abc", request!.ExpectedFingerprint);
+    }
+
     [Fact]
     public void AmbiguousDocumentDetailSerializesCandidates()
     {

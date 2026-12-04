@@ -13,6 +13,17 @@ export interface ActiveRequest {
   startedAt: number;
   /** 取消原因；用于日志与 StreamEvent.error 的 message。 */
   cancelReason?: string;
+  /**
+   * 这一条注册的"代号"。
+   *
+   * 为什么需要：同一个 requestId 可以被重复注册（客户端重试、超时重发）。
+   * 新请求会把旧请求 abort 掉并**顶替**它在表里的位置，但旧请求的
+   * finally 随后仍会执行 `release(requestId)`——如果 release 只按 id 删，
+   * 删掉的就是**新请求**的条目：新请求从此无法被取消，也永远不会被清理。
+   *
+   * 有了代号，release 只在"表里这条还是我自己"时才删。
+   */
+  token: number;
 }
 
 export interface CancelOutcome {
@@ -23,6 +34,8 @@ export interface CancelOutcome {
 /** 正在执行的对话请求注册表。 */
 export class RequestRegistry {
   private readonly active = new Map<string, ActiveRequest>();
+  /** 单调递增的注册代号，用来区分"同 id 的不同次注册"。 */
+  private nextToken = 1;
 
   /** 注册请求；同 id 重复注册会取消旧请求，避免客户端重试造成双份上游计费。 */
   register(requestId: string): ActiveRequest {
@@ -35,6 +48,7 @@ export class RequestRegistry {
       requestId,
       controller: new AbortController(),
       startedAt: Date.now(),
+      token: this.nextToken++,
     };
     this.active.set(requestId, entry);
     return entry;
@@ -49,8 +63,17 @@ export class RequestRegistry {
     return { found: true, reason };
   }
 
-  /** 请求结束（成功/失败/取消）后清理；必须放在 finally。 */
-  release(requestId: string): void {
+  /**
+   * 请求结束（成功/失败/取消）后清理；必须放在 finally。
+   *
+   * 传 entry 时只在"表里这条还是我自己"时才删——否则旧请求结束会把
+   * 顶替它的新请求一起从取消表里抹掉。只传 id 时按 id 删除（兼容旧调用）。
+   */
+  release(requestId: string, entry?: ActiveRequest): void {
+    if (entry) {
+      const current = this.active.get(requestId);
+      if (current && current.token !== entry.token) return;
+    }
     this.active.delete(requestId);
   }
 

@@ -85,6 +85,9 @@ public static class BridgeErrorCodes
     public const string ComTimeout = "ComTimeout";
     public const string WordBusy = "WordBusy";
     public const string InvalidRequest = "InvalidRequest";
+
+    /// <summary>文档在预览之后发生了变化：按旧下标写入会改错地方，必须重新预览。</summary>
+    public const string DocumentChanged = "DocumentChanged";
     public const string Internal = "Internal";
     public const string NotVisible = "NotVisible";
 }

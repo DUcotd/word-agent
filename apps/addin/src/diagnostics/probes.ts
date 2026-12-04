@@ -17,9 +17,11 @@ import {
 import { readDocumentSnapshot } from "../office/reader.js";
 import { collectDocumentFile, countPdfPages, listZipEntries, looksLikeDocx } from "../office/file.js";
 import { normalizeOfficeError } from "../office/errors.js";
+import type { OfficeHostError } from "../office/host.js";
 import { BridgeClient } from "../bridge/client.js";
 import { PdfAnalyzerClient } from "../pdf/client.js";
 import { loadBuiltinSkills } from "../agent/skills.js";
+import { OFFICE_CONNECTION_PROBE_ID } from "./report.js";
 import type {
   ComBridgeProbeResult,
   FileExportResult,
@@ -35,6 +37,7 @@ import type { OfficeDocumentSession } from "@word-agent/protocol";
 
 export interface DiagnosticsRunOptions {
   host: HostDiagnostics;
+  officeIssue?: OfficeHostError | null;
   session: OfficeDocumentSession;
   testDocument: ReportTestDocument;
   /** 首屏耗时（由 main.tsx 测量后传入），用于性能基线。 */
@@ -254,25 +257,43 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
     { id: "first-paint", label: "首屏", durationMs: options.firstPaintMs, sampleCount: 1 },
   ];
 
-  options.onProgress?.("要求集与运行时探针");
-  const requirementSets = probeOfficeRequirementSets();
-  const runtimeOutcomes = await probeRuntimeCapabilities();
-  const matrix = buildCapabilityMatrix({ host: options.host, requirementSets, runtimeProbes: runtimeOutcomes });
-  const probes = toProbeResults(runtimeOutcomes);
+  let requirementSets: RequirementSetResults = {};
+  const probes: ProbeResult[] = [];
+  const capabilities: CapabilityRecord[] = [];
+  const fileExports: FileExportResult[] = [];
+  if (options.officeIssue) {
+    probes.push({
+      id: OFFICE_CONNECTION_PROBE_ID,
+      name: "Office.js",
+      method: "runtime-call",
+      status: "unavailable",
+      detail: options.officeIssue.message,
+      errorCode: options.officeIssue.code,
+      durationMs: 0,
+    });
+  } else {
+    options.onProgress?.("要求集与运行时探针");
+    requirementSets = probeOfficeRequirementSets();
+    const runtimeOutcomes = await probeRuntimeCapabilities();
+    const matrix = buildCapabilityMatrix({ host: options.host, requirementSets, runtimeProbes: runtimeOutcomes });
+    capabilities.push(...Object.values(matrix.capabilities));
+    probes.push(...toProbeResults(runtimeOutcomes));
 
-  options.onProgress?.("性能基线：读取 100 段");
-  performance.push(await probeRead100(options.session));
+    options.onProgress?.("性能基线：读取 100 段");
+    performance.push(await probeRead100(options.session));
 
-  options.onProgress?.("性能基线：页面集合");
-  performance.push(await probePageCollection(options.session));
+    options.onProgress?.("性能基线：页面集合");
+    performance.push(await probePageCollection(options.session));
 
-  options.onProgress?.("导出 PDF");
-  const pdfResult = await probePdfExport(options.signal);
-  if (!pdfResult.ok) warnings.push(`PDF 导出失败：${pdfResult.errorCode ?? "未知"} ${pdfResult.errorMessage ?? ""}`);
+    options.onProgress?.("导出 PDF");
+    const pdfResult = await probePdfExport(options.signal);
+    if (!pdfResult.ok) warnings.push(`PDF 导出失败：${pdfResult.errorCode ?? "未知"} ${pdfResult.errorMessage ?? ""}`);
 
-  options.onProgress?.("导出 DOCX 快照");
-  const compressedResult = await probeCompressedExport(options.signal);
-  if (!compressedResult.ok) warnings.push(`DOCX 快照导出失败：${compressedResult.errorCode ?? "未知"}`);
+    options.onProgress?.("导出 DOCX 快照");
+    const compressedResult = await probeCompressedExport(options.signal);
+    if (!compressedResult.ok) warnings.push(`DOCX 快照导出失败：${compressedResult.errorCode ?? "未知"}`);
+    fileExports.push(pdfResult, compressedResult);
+  }
 
   options.onProgress?.("COM Bridge");
   const bridgeClient = options.bridge ? new BridgeClient({ baseUrl: options.bridge.baseUrl, token: options.bridge.token }) : null;
@@ -342,30 +363,23 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
   });
 
   // 文件级能力由导出结果决定，覆盖要求集声明——导出失败就是不可用，不因声明支持而报可用。
-  const capabilities: CapabilityRecord[] = Object.values(matrix.capabilities);
   const observedAt = new Date().toISOString();
-  capabilities.push({
-    id: "Office.getFile.Pdf",
-    status: pdfResult.ok ? "available" : "unavailable",
-    source: "runtime-probe",
-    detail: pdfResult.ok
-      ? `PDF 导出成功：${pdfResult.byteSize ?? 0} 字节，${pdfResult.pageCount ?? "未知"} 页`
-      : `PDF 导出失败：${pdfResult.errorMessage ?? "未知错误"}`,
-    error: pdfResult.ok ? undefined : pdfResult.errorCode,
-    probeMs: pdfResult.durationMs,
-    observedAt,
-  });
-  capabilities.push({
-    id: "Office.getFile.Compressed",
-    status: compressedResult.ok ? "available" : "unavailable",
-    source: "runtime-probe",
-    detail: compressedResult.ok
-      ? `DOCX 快照成功：${compressedResult.byteSize ?? 0} 字节，${compressedResult.sliceCount ?? 0} 个切片`
-      : `DOCX 快照失败：${compressedResult.errorMessage ?? "未知错误"}`,
-    error: compressedResult.ok ? undefined : compressedResult.errorCode,
-    probeMs: compressedResult.durationMs,
-    observedAt,
-  });
+  for (const result of fileExports) {
+    const isPdf = result.kind === "pdf";
+    const label = isPdf ? "PDF 导出" : "DOCX 快照";
+    const measurement = isPdf ? `${result.pageCount ?? "未知"} 页` : `${result.sliceCount ?? 0} 个切片`;
+    capabilities.push({
+      id: isPdf ? "Office.getFile.Pdf" : "Office.getFile.Compressed",
+      status: result.ok ? "available" : "unavailable",
+      source: "runtime-probe",
+      detail: result.ok
+        ? `${label}成功：${result.byteSize ?? 0} 字节，${measurement}`
+        : `${label}失败：${result.errorMessage ?? "未知错误"}`,
+      error: result.ok ? undefined : result.errorCode,
+      probeMs: result.durationMs,
+      observedAt,
+    });
+  }
 
   /*
    * 服务类能力写回矩阵。
@@ -417,7 +431,7 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
   });
 
   let modificationTests: ModificationTestResult[] = [];
-  if (options.runModification) {
+  if (options.runModification && !options.officeIssue) {
     options.onProgress?.("修改类测试（独立测试文档）");
     modificationTests = await runModificationTests({
       confirmedIsolated: options.testDocument.confirmedIsolated,
@@ -432,7 +446,7 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
     capabilities,
     probes,
     performance,
-    fileExports: [pdfResult, compressedResult],
+    fileExports,
     comBridge,
     pdfAnalyzer,
     skills: {

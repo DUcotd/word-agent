@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, afterEach } from "vitest";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { authed, makeGateway, type TestGateway } from "./helpers.ts";
 
@@ -209,6 +209,33 @@ describe("DELETE /v1/snapshots", () => {
       headers: authed(gw.token),
     });
     expect(get.statusCode).toBe(404);
+  });
+});
+
+describe("快照 ID 边界（路径穿越）", () => {
+  /*
+   * 持有本机 Gateway token 的调用方可以自由提交快照 ID，而存储层会把它拼进文件路径。
+   * 之前没有任何校验：`../../secrets.json` 这样的 ID 能让"删除一份快照"
+   * 变成"删除快照目录外的任意 .bin / .meta.json 文件"。
+   *
+   * 这两条测试守的是"路径穿越在路由层就被拦下"，而不是"删除失败"。
+   */
+  it("带路径分隔符的 ID 返回 404，且目录外的文件仍然存在", async () => {
+    const victim = join(gw.dataDir.path, "victim.bin");
+    await writeFile(victim, "不要删我", "utf8");
+
+    for (const id of ["../victim", "..%2Fvictim", "snapshots/../../victim"]) {
+      const res = await gw.app.inject({ method: "DELETE", url: `/v1/snapshots/${id}`, headers: authed(gw.token) });
+      expect(res.statusCode, `DELETE ${id}`).toBe(404);
+    }
+
+    await expect(readFile(victim, "utf8")).resolves.toBe("不要删我");
+  });
+
+  it("读取非法 ID 也返回 404（不泄露「形态非法」这种可利用信息）", async () => {
+    const res = await gw.app.inject({ method: "GET", url: "/v1/snapshots/..%5Cwindows%5Csystem32", headers: authed(gw.token) });
+    expect(res.statusCode).toBe(404);
+    expect((res.json() as { error: { code: string } }).error.code).toBe("SnapshotNotFound");
   });
 });
 

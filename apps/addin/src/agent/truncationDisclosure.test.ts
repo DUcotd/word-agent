@@ -54,6 +54,14 @@ const EXEMPT: Array<{ match: string; why: string }> = [
     match: "const slice = paragraphsAll.slice(start, start + count);",
     why: "局部变量，返回值在后面的 return（含 truncated/remaining/nextStart）",
   },
+  {
+    match: "? rejected.slice(0, 3)",
+    why: "只把前 3 条拒绝原因拼进**错误消息**，同一句用「被拒绝 N 处」披露了总数；这是失败说明，不是把部分结果当成全部",
+  },
+  {
+    match: "          .slice(0, 5)",
+    why: "只截断拒绝理由里列出的前 5 段，同一句用「等 N 段」披露了总数；这是拒绝本身，不是把部分结果当成全部",
+  },
 ];
 
 describe("toolExecutor 的每处截断都披露了范围", () => {
@@ -111,6 +119,12 @@ describe("toolExecutor 的每处截断都披露了范围", () => {
     const text = source.join("\n");
     expect(text).toMatch(/remaining:\s*paragraphsAll\.length - consumedEnd/);
     expect(text).toMatch(/nextStart:\s*consumedEnd/);
+  });
+
+  it("引用上标报告完整总数以及展示用列表是否被截断", () => {
+    const block = source.join("\n").split('case "set_superscript":')[1]?.split('case "set_paragraph_layout":')[0];
+    expect(block).toMatch(/appliedCount:\s*applied\.length/);
+    expect(block).toMatch(/appliedTruncated:\s*applied\.length > 100/);
   });
 
   it("每条豁免都写了原因（不写原因的豁免等于把守卫关掉）", () => {

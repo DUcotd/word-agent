@@ -126,7 +126,13 @@ export function ConversationList(): React.ReactElement {
               ...(op.undoSteps !== undefined ? { undoSteps: op.undoSteps } : {}),
               undoAvailable: op.operationCount > 0,
               ...(op.snapshotId ? { snapshotId: op.snapshotId } : {}),
+              ...(op.snapshotDocumentId ? { snapshotDocumentId: op.snapshotDocumentId } : {}),
+              ...(op.documentId ? { documentId: op.documentId } : {}),
+              ...(op.documentVersion ? { documentVersion: op.documentVersion } : {}),
               ...(op.warnings ? { warnings: op.warnings } : {}),
+              ...(op.partialWrite ? { partialWrite: true } : {}),
+              ...(op.writeUncertain ? { writeUncertain: true } : {}),
+              ...(op.changedTargets && op.changedTargets.length > 0 ? { changedTargets: op.changedTargets } : {}),
               ...(op.verificationPassed === false
                 ? { verification: { passed: false, level: "content" as const, checks: [], warnings: [], rollbackRecommended: false } }
                 : {}),

@@ -47,7 +47,7 @@ interface Harness {
   runCalls: number;
 }
 
-function installWordMock(options: { paragraphCount?: number } = {}): Harness {
+function installWordMock(options: { paragraphCount?: number; readInserted?: () => string } = {}): Harness {
   const count = options.paragraphCount ?? 1;
   const font = makeFont();
   const harness: Harness = { font, syncCalls: 0, runCalls: 0 };
@@ -66,29 +66,33 @@ function installWordMock(options: { paragraphCount?: number } = {}): Harness {
     },
     font,
     insertText: (value: string) => {
-      // 简化模型：任何插入都追加到目标段落末尾，足以验证"读回校验看的是新内容"。
-      texts[index] = `${texts[index] ?? ""}${value}`;
+      const [first = "", ...rest] = value.replace(/\r\n?/g, "\n").split("\n");
+      texts.splice(index, 1, `${texts[index] ?? ""}${first}`, ...rest);
+      return {
+        get text() { return options.readInserted?.() ?? [first, ...rest].join("\r"); },
+        load: () => undefined,
+      };
     },
     select: () => undefined,
     load: () => undefined,
   });
 
   const paragraphs = {
-    items: texts.map((_, index) => ({
-      get text() {
-        return texts[index] ?? "";
-      },
-      style: "Normal",
-      font,
-      getRange: () => makeRange(index),
-      load: () => undefined,
-    })),
+    get items() {
+      return texts.map((_, index) => ({
+        get text() { return texts[index] ?? ""; },
+        style: "Normal",
+        font,
+        getRange: () => makeRange(index),
+        load: () => undefined,
+      }));
+    },
     load: () => undefined,
   };
 
   const context = {
     document: {
-      body: { paragraphs, getRange: () => makeRange(Math.max(0, count - 1)) },
+      body: { paragraphs, getRange: () => makeRange(Math.max(0, texts.length - 1)) },
       getSelection: () => makeRange(),
     },
     sync: async () => {
@@ -183,14 +187,31 @@ describe("writer 的 Office.js 调用形状", () => {
     expect(outcome.data?.location).toBe("end");
   });
 
-  it("insertText 的 documentEnd 校验读最后一段而不是零长度范围", async () => {
-    installWordMock({ paragraphCount: 3 });
+  it("insertText verifies an entire multiline append, including blank lines and mixed line endings", async () => {
+    const harness = installWordMock({ paragraphCount: 3 });
     const { insertText } = await import("./writer.js");
+    const outcome = await insertText({ documentEnd: true }, "\n结论\r\n\r\n下一段\n", "end");
+    expect(outcome.ok).toBe(true);
+    expect(outcome.verification?.passed).toBe(true);
+    expect(harness.runCalls).toBe(1);
+  });
 
-    const outcome = await insertText({ documentEnd: true }, "结论", "end", {});
+  it("does not accept an insertion with extra text even if it contains the requested words", async () => {
+    installWordMock({ readInserted: () => "标题\r正文\r额外内容" });
+    const { insertText } = await import("./writer.js");
+    const outcome = await insertText({ paragraphIndex: 0 }, "标题\n正文", "after");
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error?.code).toBe("UnknownResult");
+    expect(outcome.data?.writeUncertain).toBe(true);
+  });
 
-    // 最后一段读回的是 "第一段正文"（mock 固定值），包含关系成立即算通过。
-    expect(outcome.verification?.checks[0]?.name).toBe("插入文本可见");
+  it("reports an uncertain write when reading the inserted range throws", async () => {
+    installWordMock({ readInserted: () => { throw new Error("Range invalidated"); } });
+    const { insertText } = await import("./writer.js");
+    const outcome = await insertText({ documentEnd: true }, "结论", "end");
+    expect(outcome.ok).toBe(false);
+    expect(outcome.error?.code).toBe("UnknownResult");
+    expect(outcome.data?.writeUncertain).toBe(true);
   });
 
   it("Word.run 抛错时归一化为 AdapterFailure 而不是冒泡", async () => {

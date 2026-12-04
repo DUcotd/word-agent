@@ -4,7 +4,8 @@ import type { TransactionState } from "@word-agent/protocol";
 import { t } from "../i18n/index.js";
 import type { OperationLogEntry } from "../state/store.js";
 import { redoDocument, undoDocument } from "../office/undo.js";
-import { restoreWithBackup } from "../office/restoreWithBackup.js";
+import { compareDocumentIdentity, planRestore, restoreWithBackup } from "../office/restoreWithBackup.js";
+import { restoreSnapshotAsCopy } from "../office/snapshot.js";
 import { loadGatewayToken, loadSettings } from "../state/settings.js";
 
 const useStyles = makeStyles({
@@ -86,6 +87,13 @@ export interface OperationLogProps {
    * 不重建的话下一轮对话还在用旧映射，越改越偏。
    */
   onAfterRestore?: () => void;
+  /**
+   * 当前文档标识。
+   *
+   * 恢复前必须核对：历史会话里的快照属于**当时**那份文档，
+   * 而用户现在很可能已经打开了另一份。没有它就无法判断"能不能整体替换"。
+   */
+  currentDocumentId?: string | null;
 }
 
 /**
@@ -105,6 +113,7 @@ export function OperationLog({
   onRedo,
   onAfterUndoRedo,
   onAfterRestore,
+  currentDocumentId = null,
 }: OperationLogProps): React.ReactElement {
   const styles = useStyles();
   const [busy, setBusy] = useState(false);
@@ -112,7 +121,30 @@ export function OperationLog({
 
   const run = useCallback(
     async (kind: "undo" | "redo", entry: OperationLogEntry) => {
-      if (busy) return;
+      if (busy || !undoAvailable || !entry.undoAvailable || entry.undoSteps === 0) return;
+
+      /*
+       * 撤销前必须核对文档身份。
+       *
+       * 撤销走的是 **Word 的撤销栈**，而撤销栈是"当前文档"的。
+       * 在文档 B 里点开文档 A 的历史记录、按 A 的步数回退 B 的撤销栈，
+       * 退掉的就是用户自己在 B 里的编辑——而界面上写的是"已撤销 N 步"。
+       *
+       * 身份不明时也拒绝（fail-closed）：宁可让用户回 Word 里手动按 Ctrl+Z，
+       * 也不能在不确定的文档上退别人的撤销栈。
+       */
+      const identity = compareDocumentIdentity(entry.documentId ?? null, currentDocumentId);
+      if (identity !== "same") {
+        setNotice({
+          kind: "warning",
+          text: t(identity === "different" ? "log.undoWrongDocument" : "log.undoUnknownDocument", {
+            expected: entry.documentId ?? "—",
+            current: currentDocumentId ?? "—",
+          }),
+        });
+        return;
+      }
+
       setBusy(true);
       setNotice(null);
       /*
@@ -152,7 +184,7 @@ export function OperationLog({
         setBusy(false);
       }
     },
-    [busy, onAfterUndoRedo, onRedo, onUndo],
+    [busy, currentDocumentId, onAfterUndoRedo, onRedo, onUndo, undoAvailable],
   );
 
   /**
@@ -166,7 +198,24 @@ export function OperationLog({
   const restore = useCallback(
     async (entry: OperationLogEntry) => {
       if (busy || !entry.snapshotId) return;
-      const confirmed = window.confirm(t("log.restoreConfirm"));
+
+      /*
+       * 先判断"能不能整体替换"，再问用户。
+       *
+       * 顺序很重要：如果先弹"将整体替换正文"的确认框，用户点了"确定"，
+       * 而实际上这份快照属于另一份文档——那个"确定"是在错误前提下给出的。
+       * 所以身份核对必须发生在任何确认之前。
+       */
+      const plan = planRestore({
+        snapshotDocumentId: entry.snapshotDocumentId ?? null,
+        currentDocumentId,
+      });
+
+      const confirmed = window.confirm(
+        plan.mode === "copy"
+          ? t("log.restoreCopyConfirm", { reason: plan.warning ?? "" })
+          : t("log.restoreConfirm"),
+      );
       if (!confirmed) return;
 
       setBusy(true);
@@ -174,22 +223,38 @@ export function OperationLog({
       try {
         const gateway = { baseUrl: loadSettings().gatewayUrl, token: loadGatewayToken() };
         // 先备份再恢复：让"恢复到执行前"本身也可以再恢复回去。
-        const result = await restoreWithBackup({ gateway, snapshotId: entry.snapshotId });
+        const result = await restoreWithBackup(
+          {
+            gateway,
+            snapshotId: entry.snapshotId,
+            snapshotDocumentId: entry.snapshotDocumentId ?? null,
+            currentDocumentId,
+          },
+          // 跨文档时恢复成独立副本：当前文档一个字节都不动。
+          { restoreAsCopy: restoreSnapshotAsCopy },
+        );
 
         setNotice({
-          kind: "success",
-          text: result.backupId
-            ? t("log.restoreDoneWithBackup", { chars: result.restoredChars, backupId: result.backupId.slice(0, 8) })
-            : t("log.restoreDoneNoBackup", { chars: result.restoredChars, reason: result.backupError ?? "未启用" }),
+          kind: result.mode === "copy" ? "warning" : "success",
+          text:
+            result.mode === "copy"
+              ? t("log.restoreCopied", { chars: result.restoredChars })
+              : result.backupId
+                ? t("log.restoreDoneWithBackup", { chars: result.restoredChars, backupId: result.backupId.slice(0, 8) })
+                : t("log.restoreDoneNoBackup", { chars: result.restoredChars, reason: result.backupError ?? "未启用" }),
         });
-        onAfterRestore?.();
+        /*
+         * 只有真的替换了当前正文才需要重建索引。
+         * 恢复成副本时当前文档没变，重建索引纯属浪费，还会让版本号无谓地跳一次。
+         */
+        if (result.mode === "replace") onAfterRestore?.();
       } catch (error) {
         setNotice({ kind: "error", text: t("log.restoreFailed", { message: (error as Error).message }) });
       } finally {
         setBusy(false);
       }
     },
-    [busy, onAfterRestore],
+    [busy, currentDocumentId, onAfterRestore],
   );
 
   if (entries.length === 0) return <div className={styles.empty}>{t("log.empty")}</div>;
@@ -217,6 +282,17 @@ export function OperationLog({
           {entry.verification && !entry.verification.passed && (
             <span className={styles.verifyFailed}>{t("log.verifyFailed")}</span>
           )}
+          {/*
+            部分写入与"写入状态未知"必须留在记录里。
+            失败消息只在执行那一刻可见，而"文档里到底动过没有"是事后最需要知道的：
+            把部分写入当成"什么都没发生"，用户就不会去检查文档——
+            而实际上已经有几段被改了。
+          */}
+          {entry.partialWrite && <span className={styles.warnList}>⚠ {t("log.partialWrite")}</span>}
+          {entry.writeUncertain && <span className={styles.warnList}>⚠ {t("log.writeUncertain")}</span>}
+          {(entry.changedTargets ?? []).length > 0 && (
+            <span className={styles.hint}>{t("log.changedTargets", { ids: (entry.changedTargets ?? []).slice(0, 6).join("、") })}</span>
+          )}
           {(entry.warnings ?? []).length > 0 && (
             <div className={styles.warnList}>
               {(entry.warnings ?? []).map((warning) => (
@@ -227,7 +303,19 @@ export function OperationLog({
           <Button
             size="small"
             appearance="subtle"
-            disabled={!undoAvailable || busy}
+            /*
+             * 文档身份不明/不同时按钮直接禁用。
+             *
+             * 只靠点击后的提示是不够的：用户看到按钮可点，就会以为"这条能在本文档撤销"。
+             * 禁用它 + 一句 title，才能在点之前就传达"这里撤不了"。
+             */
+            disabled={
+              !undoAvailable ||
+              !entry.undoAvailable ||
+              entry.undoSteps === 0 ||
+              busy ||
+              compareDocumentIdentity(entry.documentId ?? null, currentDocumentId) !== "same"
+            }
             title={t("log.undoPlan")}
             onClick={() => void run("undo", entry)}
           >
@@ -236,7 +324,13 @@ export function OperationLog({
           <Button
             size="small"
             appearance="subtle"
-            disabled={!undoAvailable || busy}
+            disabled={
+              !undoAvailable ||
+              !entry.undoAvailable ||
+              entry.undoSteps === 0 ||
+              busy ||
+              compareDocumentIdentity(entry.documentId ?? null, currentDocumentId) !== "same"
+            }
             title={t("log.redoPlan")}
             onClick={() => void run("redo", entry)}
           >

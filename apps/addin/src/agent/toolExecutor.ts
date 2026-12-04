@@ -31,6 +31,7 @@ import {
   setLineSpacingMultiple,
   setParagraphIndentChars,
   formatText,
+  setParagraphsBold,
   insertText,
   replaceText,
   setParagraphLayout,
@@ -48,6 +49,7 @@ import { readTableInfo } from "../office/tables.js";
 import { resolveStyleName } from "../office/styles.js";
 import { gotoPage, scrollWindow, toggleRibbon } from "../office/navigation.js";
 import { superscriptCitations } from "../office/citations.js";
+import { replaceBoundSelection, type SelectionTarget } from "../office/selectionTarget.js";
 import { collectDocumentFile, countPdfPages } from "../office/file.js";
 import { bytesToBase64, downloadBytes } from "../office/download.js";
 import { CLASSIFICATION_LABEL, PdfAnalyzerClient, selectProblemPages } from "../pdf/client.js";
@@ -100,6 +102,16 @@ export interface ToolExecutionContext {
    * 这个取舍必须在失败消息里说清楚。
    */
   persistSnapshots?: boolean;
+  /** A null selection means the conversation did not capture a writable selection. */
+  selection?: SelectionTarget | null;
+  /**
+   * 预览（或计划生成）时看到的文档指纹。
+   *
+   * 本地服务会在写入**之前**核对它：预览与写入之间用户改过文档时，
+   * 段落下标已经偏移，按旧下标写下去就是改错地方——而读回校验看的是
+   * 刚写进去的内容，所以还会"通过"。
+   */
+  expectedFingerprint?: string;
   signal?: AbortSignal;
 }
 
@@ -148,7 +160,7 @@ async function tryComParagraphLayout(
   const config = ctx.bridge;
   if (!config || !config.baseUrl || !config.token) return null;
 
-  const paragraphs = targets
+  const paragraphFormat = targets
     .map((target) => target.paragraphIndex)
     .filter((index): index is number => typeof index === "number")
     .map((paragraphIndex) => ({
@@ -160,29 +172,91 @@ async function tryComParagraphLayout(
       ...(typeof layout.keepLines === "boolean" ? { keepTogether: layout.keepLines } : {}),
     }));
 
-  if (paragraphs.length === 0) return null;
+  if (paragraphFormat.length === 0) return null;
 
   const documentId = ctx.sessionTracker.current.officeDocumentId;
   const client = new BridgeClient({ baseUrl: config.baseUrl, token: config.token });
+  /*
+   * operationKey 必须**在重试时保持不变**才能起到幂等作用。
+   *
+   * 之前拼了 Date.now()：每次重试都是一个新 key，服务端每次都当新请求执行——
+   * 幂等形同虚设，而 COM 超时后的重试恰恰是"可能已经写过一次"的最危险场景。
+   * 现在用（文档 + 目标段落 + 归一化后的补丁内容）作为稳定键。
+   */
+  const operationKey = `layout_${documentId}_${paragraphFormat.map((p) => p.paragraphIndex).join("_")}_${stableHash(JSON.stringify(layout))}`;
   try {
     const result = await client.format({
       documentId,
-      // operationKey 让 Bridge 侧做幂等：同一份计划重试不会写两次。
-      operationKey: `layout_${documentId}_${paragraphs.map((p) => p.paragraphIndex).join("_")}_${Date.now().toString(36)}`,
-      paragraphs,
+      operationKey,
+      paragraphFormat,
+      // 预览时的指纹：服务端会在写入前核对，避免按已偏移的下标改错地方。
+      ...(ctx.expectedFingerprint ? { expectedFingerprint: ctx.expectedFingerprint } : {}),
     });
+
+    /*
+     * 必须检查 ok 与 rejected。
+     *
+     * 服务端在"部分生效"时返回 ok=false + applied>0 + rejected[...]：
+     * 之前客户端只看 applied，于是"改了一半"被当成成功，
+     * 而用户以为整段排版都调好了。
+     */
+    const rejected = result.rejected ?? [];
+    if (result.ok !== true || rejected.length > 0) {
+      const reason = rejected.length > 0
+        ? rejected.slice(0, 3).map((item) => `${item.target}：${item.reason}`).join("；")
+        : "服务端返回 ok=false";
+      return toolErr(
+        "AdapterFailure",
+        `COM 排版未全部生效（已生效 ${result.applied ?? 0} 处，被拒绝 ${rejected.length} 处）：${reason}`,
+        {
+          detail: { code: "PartialFormat", applied: result.applied ?? 0, rejected },
+          // 部分生效同样"改了文档"，回滚必须按实际生效数来算。
+          requiresReconcile: rejected.length > 0,
+        },
+      );
+    }
+
     return toolOk(
-      { applied: result.appliedParagraphs ?? paragraphs.length, adapter: "com", dryRun: false },
+      { applied: result.applied ?? paragraphFormat.length, adapter: "com", dryRun: false },
       { adapter: "com" },
     );
   } catch (error) {
     if (error instanceof LocalServiceError) {
+      /*
+       * 只有"环境类"失败才降级到 OOXML。
+       *
+       * DocumentChanged 不能降级：它说明文档已经变了，再走 OOXML 同样会写错地方，
+       * 只是把错误藏得更深。Timeout 也不能降级——COM 可能已经写了，
+       * 再用 OOXML 写一遍就是重复写入。
+       */
+      if (error.code === "DocumentChanged") {
+        return toolErr(
+          "DocumentChanged",
+          `文档在预览之后发生了变化（${error.message}）。为避免按已偏移的段落下标改错位置，本次排版未执行。请重新读取文档后再试。`,
+        );
+      }
+      if (error.code === "Timeout") {
+        return toolErr(
+          "Timeout",
+          `COM 排版调用超时（${error.message}）。Word 可能已经写入，请先核对文档再决定是否重试——不要直接重发。`,
+          { requiresReconcile: true },
+        );
+      }
       // 服务层面的失败（不可达/鉴权）→ 降级到 OOXML，并让调用方知道原因。
-      if (["NetworkError", "Timeout", "Cancelled", "Unauthorized"].includes(error.code)) return null;
+      if (["NetworkError", "Cancelled", "Unauthorized"].includes(error.code)) return null;
       return toolErr("AdapterFailure", `COM 写入失败：${error.message}`, { detail: { code: error.code } });
     }
     return null;
   }
+}
+
+/** 稳定的短哈希：仅用于构造幂等键，不参与任何安全判断。 */
+function stableHash(input: string): string {
+  let hash = 0;
+  for (let index = 0; index < input.length; index += 1) {
+    hash = (hash * 31 + input.charCodeAt(index)) | 0;
+  }
+  return (hash >>> 0).toString(36);
 }
 
 /** COM 测量的单条结果。字段与 Bridge 的 MeasureResult 一致。 */
@@ -347,6 +421,43 @@ export function paragraphIndexesDescending(start: number, end: number): number[]
 }
 
 /**
+ * delete_range 的**完整**目标段落区间。
+ *
+ * 抽成纯函数是因为它现在有两处调用方：
+ * 1. 执行器（真正逐段删除）；
+ * 2. 策略层（把 range 展开成锚点做保护检查）。
+ *
+ * 两边各写一遍的结果是"保护检查看的是 A 范围，删除执行的是 B 范围"——
+ * 那正是「删除操作能漏过参考文献保护」这个问题的成因。
+ */
+export interface DeleteRangeTargets {
+  start: number;
+  end: number;
+}
+
+export function resolveDeleteRange(range: Record<string, unknown>):
+  | { ok: true; targets: DeleteRangeTargets }
+  | { ok: false; code: "TargetNotFound" | "SchemaValidation"; message: string } {
+  const anchorId = asString(range.anchorId);
+  const anchorIndex = anchorId ? anchorIdToParagraphIndex(anchorId) : null;
+  if (anchorId && anchorIndex === null) {
+    return { ok: false, code: "TargetNotFound", message: `无法解析锚点 ${anchorId}` };
+  }
+  const start = typeof range.startParagraph === "number" ? Math.max(0, Math.floor(range.startParagraph)) : anchorIndex;
+  const end =
+    typeof range.endParagraph === "number"
+      ? Math.max(0, Math.floor(range.endParagraph))
+      : start;
+  if (start === null || end === null) {
+    return { ok: false, code: "SchemaValidation", message: "缺少 range.startParagraph 或 range.anchorId" };
+  }
+  if (end < start) {
+    return { ok: false, code: "SchemaValidation", message: "endParagraph 不能小于 startParagraph" };
+  }
+  return { ok: true, targets: { start, end } };
+}
+
+/**
  * 单次 delete_range 允许删除的最大段落数。
  *
  * 这个数字不是性能上限，是**可核对性上限**：一次删 50 段已经很难逐条确认，
@@ -405,7 +516,7 @@ interface WriteOutcomeLike {
 function fromWriteOutcome(outcome: WriteOutcomeLike): ToolResult {
   if (!outcome.ok) {
     const code = outcome.error?.code ?? "AdapterFailure";
-    return toolErr(code as never, outcome.error?.message ?? "写操作失败");
+    return { ...toolErr(code as never, outcome.error?.message ?? "写操作失败"), data: outcome.data, verification: outcome.verification };
   }
   return toolOk(outcome.data ?? null, {
     verification: outcome.verification,
@@ -454,7 +565,7 @@ async function bibliographyParagraphIndexes(
      * 「参考文献的 [1] 全变成上标」就会发生。
      * 索引本身有上限（MAX_INDEXED_PARAGRAPHS），这里不需要再截。
      */
-    const nodes = ctx.index.query({}).map((n) => ({
+    const nodes = ctx.index.query({}).filter((n) => /^p_\d+$/.test(n.anchorId)).map((n) => ({
       anchorId: n.anchorId,
       text: n.text,
       type: n.type,
@@ -478,11 +589,22 @@ function isToolResult(value: unknown): value is ToolResult {
  *
  * 语义：全部成功才算成功；任何一次失败都整体失败。
  * 不做"部分成功"——那会让模型以为可以继续，而文档已经处于中间状态。
+ *
+ * **但"整体失败"不等于"什么都没写"。** 一个工具先改了几段、随后有一段校验失败时，
+ * 前面那几段已经在文档里了。之前这里把这一批的写入明细整包丢掉，
+ * 于是汇总层拿不到 undoSteps，执行器据此漏回滚——或退到撤销栈的错误位置。
+ *
+ * 现在失败分支也带上 data：
+ * - `undoSteps` = **确认写入成功的次数**（回滚要按它退，多退一步会吃掉用户自己的编辑）；
+ * - `partial` 明确表示"改了一部分"；
+ * - `writeUncertain` 表示失败的那一次**可能也写进去了**（读回校验失败、写入中途抛错）。
  */
 function mergeOutcomes(outcomes: WriteOutcomeLike[], expected: number): ToolResult {
   const failed = outcomes.filter((o) => !o.ok);
   if (failed.length > 0) {
     const first = failed[0]!;
+    const succeeded = outcomes.filter((o) => o.ok);
+    const uncertain = failed.some((o) => (o.data as { writeUncertain?: boolean } | undefined)?.writeUncertain === true);
     /*
      * 失败消息绝不能留空。
      *
@@ -494,10 +616,32 @@ function mergeOutcomes(outcomes: WriteOutcomeLike[], expected: number): ToolResu
      * 但这里仍然保留兜底文案：任何未来的失败路径都不该产出半句话。
      */
     const detail = first.error?.message?.trim();
-    return toolErr(
-      (first.error?.code ?? "AdapterFailure") as never,
-      `${failed.length}/${expected} 处操作失败：${detail && detail.length > 0 ? detail : "写操作未通过读回校验，文档可能已被改动，建议先撤销再重试"}`,
-    );
+    return {
+      ...toolErr(
+        (first.error?.code ?? "AdapterFailure") as never,
+        `${failed.length}/${expected} 处操作失败：${detail && detail.length > 0 ? detail : "写操作未通过读回校验，文档可能已被改动，建议先撤销再重试"}` +
+          (succeeded.length > 0
+            ? `（其中 ${succeeded.length} 处已经写入并留在文档里，需要回滚）`
+            : ""),
+      ),
+      data: {
+        attempted: outcomes.length,
+        expected,
+        succeeded: succeeded.length,
+        failed: failed.length,
+        // 回滚只能退"确认写成功的那些步"，不能把失败的那一次也算进去。
+        undoSteps: succeeded.length,
+        changedCount: succeeded.length,
+        alreadyCount: 0,
+        partial: succeeded.length > 0,
+        writeUncertain: uncertain,
+        firstFailure: {
+          code: first.error?.code ?? "AdapterFailure",
+          message: detail && detail.length > 0 ? detail : "写操作未通过读回校验",
+        },
+      },
+      ...(first.verification ? { verification: first.verification } : {}),
+    };
   }
 
   const verifications = outcomes
@@ -523,6 +667,16 @@ function mergeOutcomes(outcomes: WriteOutcomeLike[], expected: number): ToolResu
       ...(outcomes[0]?.dryRun ? { warnings: ["dryRun：未写入文档"] } : {}),
     },
   );
+}
+
+/**
+ * 测试用出口：把 mergeOutcomes 暴露出来。
+ *
+ * 它是"批量写入失败后还留下了什么"的唯一汇总点，而这条逻辑完全可以在 Node 里断言。
+ * 不导出会让它只能靠"读代码"确认——而这正是之前漏掉写入明细的地方。
+ */
+export function mergeOutcomesForTest(outcomes: WriteOutcomeLike[]): ToolResult {
+  return mergeOutcomes(outcomes, outcomes.length);
 }
 
 /**
@@ -620,7 +774,7 @@ export async function executeTool(
       }
 
       case "get_selection": {
-        const text = await readSelectionText();
+        const text = ctx.selection === undefined ? await readSelectionText() : ctx.selection?.text ?? "";
         return toolOk({ text, isEmpty: text.trim().length === 0 });
       }
 
@@ -859,6 +1013,15 @@ export async function executeTool(
       case "replace_selection": {
         const text = asString(args.text);
         if (text === null) return toolErr("SchemaValidation", "缺少 text");
+        if (ctx.selection === null) return toolErr("TargetNotFound", "请先在 Word 中选中一段正文，并重新发送修改指令。");
+        if (ctx.selection) {
+          const result = await replaceBoundSelection(ctx.selection, text, dryRun);
+          const data = { ...result, undoSteps: result.applied, changedCount: result.applied, alreadyCount: Number(!dryRun && result.applied === 0) };
+          if (result.verification?.passed === false) {
+            return { ...toolErr("AdapterFailure", "替换后的选区文本与预览不一致。"), data, verification: result.verification };
+          }
+          return toolOk(data, { verification: result.verification });
+        }
         return fromWriteOutcome(await replaceText({ useSelection: true }, text, { dryRun }));
       }
 
@@ -890,14 +1053,9 @@ export async function executeTool(
          * 而 schema 明明告诉它可以这么传。用户说「删掉参考文献那一段」时，
          * 模型最自然的做法就是按锚点删。
          */
-        const anchorId = asString(range.anchorId);
-        const anchorIndex = anchorId ? anchorIdToParagraphIndex(anchorId) : null;
-        if (anchorId && anchorIndex === null) return toolErr("TargetNotFound", `无法解析锚点 ${anchorId}`);
-        const start =
-          typeof range.startParagraph === "number" ? range.startParagraph : anchorIndex;
-        const end = typeof range.endParagraph === "number" ? range.endParagraph : start;
-        if (start === null || end === null) return toolErr("SchemaValidation", "缺少 range.startParagraph 或 range.anchorId");
-        if (end < start) return toolErr("SchemaValidation", "endParagraph 不能小于 startParagraph");
+        const resolved = resolveDeleteRange(range);
+        if (!resolved.ok) return toolErr(resolved.code, resolved.message);
+        const { start, end } = resolved.targets;
 
         /*
          * 护栏一：单次删除的段落数上限。
@@ -936,6 +1094,38 @@ export async function executeTool(
           }
         }
 
+        /*
+         * 护栏三：删除范围里不能包含受保护的段落（参考文献区）。
+         *
+         * 之前这里没有任何保护检查——策略层的保护判定只认顶层的 anchorId / anchorIds，
+         * 而 delete_range 的目标在 range 里，于是"删掉参考文献那一段"在保护检查里
+         * 一个目标都没命中，计划获批后照删不误。
+         *
+         * 现在策略层会把 range 展开成锚点（policyGate.rangeAnchorIdsOf），
+         * 这里再对**同一批目标**独立核一遍：保护判定不能只依赖上游一处。
+         */
+        const protectedScan = await bibliographyParagraphIndexes(ctx);
+        if (!protectedScan.ok) {
+          return toolErr(
+            "CapabilityMissing",
+            `${protectedScan.message.replace("本次上标操作已取消", "本次删除已取消")}`,
+          );
+        }
+        const blocked = paragraphIndexesDescending(start, end).filter((index) =>
+          protectedScan.indexes.has(index),
+        );
+        if (blocked.length > 0) {
+          const shown = blocked
+            .slice(0, 5)
+            .map((index) => `p_${index}`)
+            .join("、");
+          return toolErr(
+            "PolicyDenied",
+            `删除范围包含参考文献区的段落（${shown}${blocked.length > 5 ? ` 等 ${blocked.length} 段` : ""}）。` +
+              `参考文献条目不是正文，删除它会让引用编号全部错位。如果确实要删，请先单独确认目标范围。`,
+          );
+        }
+
         // 当前 writer 的 deleteRange 只接受单一段落目标；跨段删除要逐段执行并整体校验。
         // 必须**倒序**删除：删掉第 5 段后，原来的第 6 段会顶到下标 5，
         // 正序删会跳过一半段落、并且越删越偏。
@@ -953,6 +1143,13 @@ export async function executeTool(
         if (!targets) return toolErr("SchemaValidation", "anchorIds 必须是非空的 p_N 形式锚点数组");
         const format = asRecord(args.format) as FontFormatInput;
         if (Object.keys(format).length === 0) return toolErr("SchemaValidation", "format 不能为空");
+        if (typeof format.bold === "boolean" && Object.keys(format).length === 1) {
+          const indexes = [...new Set(targets.map((target) => target.paragraphIndex!))];
+          return fromWriteOutcome(await setParagraphsBold(indexes.map((index) => ({
+            index,
+            text: ctx.index?.getNode(`p_${index}`)?.text,
+          })), format.bold, dryRun));
+        }
         const outcomes: WriteOutcomeLike[] = [];
         for (const target of targets) outcomes.push(await formatText(target, format, { dryRun }));
         return mergeOutcomes(outcomes, targets.length);
@@ -1064,68 +1261,39 @@ export async function executeTool(
       case "set_superscript": {
         const targets = anchorsToTargets(args.anchorIds);
         if (!targets) return toolErr("SchemaValidation", "anchorIds 必须是非空的 p_N 形式锚点数组");
-        // 工具语义是"把**引用标记**设为上标"，不是"把整段设为上标"。
-        // 因此走 citations 的子范围路径：用 Range.search 定位 [1] 这类标记，
-        // 只对标记本身设置 superscript，正文其余字符保持原样。
-        const pattern = asString(args.citationPattern) ?? undefined;
-        const applied: string[] = [];
-        const skipped: Array<{ text: string; reason: string }> = [];
-        let firstError: { code: string; message: string } | null = null;
-
-        /*
-         * 参考文献区保护。
-         *
-         * 工具描述里承诺"默认不修改参考文献区"，但如果执行器不真的去算这个区域，
-         * 那句承诺就是空的——用户会看到"参考文献列表的 [1] 全变成了上标"。
-         * 这里在写入前先扫一遍文档，把参考文献区的段落下标取出来，命中就跳过。
-         */
         const protectedScan = await bibliographyParagraphIndexes(ctx);
         if (!protectedScan.ok) return toolErr("CapabilityMissing", protectedScan.message);
-        const protectedIndexes = protectedScan.indexes;
 
-        for (const target of targets) {
-          const index = target.paragraphIndex;
-          if (typeof index !== "number") return toolErr("SchemaValidation", "内部错误：目标缺少段落索引");
-          if (protectedIndexes.has(index)) {
-            skipped.push({ text: `p_${index}`, reason: "位于参考文献区，已跳过（该区的 [n] 是条目编号）" });
-            continue;
-          }
-          const outcome = await superscriptCitations(index, { dryRun, pattern });
-          if (!outcome.ok) {
-            firstError ??= outcome.error ?? { code: "AdapterFailure", message: "上标设置失败" };
-            continue;
-          }
-          applied.push(...(outcome.data?.applied ?? []));
-          skipped.push(...(outcome.data?.skipped ?? []));
-        }
+        const indexes = [...new Set(targets.map((target) => target.paragraphIndex!))];
+        const editable = indexes.filter((index) => !protectedScan.indexes.has(index));
+        const outcome = await superscriptCitations(editable.map((index) => ({
+          index,
+          text: ctx.index?.getNode(`p_${index}`)?.text,
+        })), { dryRun, pattern: asString(args.citationPattern) ?? undefined });
 
-        if (firstError) {
-          return toolErr(
-            firstError.code as never,
-            `${targets.length} 段中有段落处理失败：${firstError.message}`,
-          );
-        }
-        return toolOk(
-          {
-            appliedCount: applied.length,
-            /*
-             * 列表截到 100 条，但**必须标注**：不标注的话，模型看到 100 条
-             * 就以为只改了 100 处，而 appliedCount 可能更大。
-             * 注意 appliedTruncated 必须与 slice 在同一行附近（守卫按行窗口检查）。
-             */
-            applied: applied.slice(0, 100),
-            appliedTruncated: applied.length > 100,
-            appliedShown: Math.min(applied.length, 100),
-            skipped,
-            dryRun,
-            // 如实说明粒度：用户最关心的就是"整段变上标"这个错误有没有发生。
-            detail:
-              applied.length === 0
-                ? "未在目标段落中找到引用标记（[1] / [1,2] / [1-3]）。若确需整段上标，请改用 format_text。"
-                : `已对 ${applied.length} 处引用标记单独设置上标，正文其余字符未改动。`,
-          },
-          { warnings: skipped.length > 0 ? skipped.map((s) => `${s.text}：${s.reason}`) : undefined },
-        );
+        const warnings = editable.length < indexes.length ? ["参考文献区已跳过"] : [];
+        const passed = outcome.checks.every((check) => check.passed);
+        const verification: VerificationResult | undefined = dryRun ? undefined : {
+          passed, level: "format", checks: outcome.checks, warnings, rollbackRecommended: !passed,
+        };
+        const applied = outcome.changed;
+        const data = {
+          applied: applied.slice(0, 100),
+          undoSteps: outcome.undoSteps,
+          changedCount: applied.length,
+          alreadyCount: outcome.already.length,
+          appliedCount: applied.length,
+          appliedTruncated: applied.length > 100,
+          appliedShown: Math.min(applied.length, 100),
+          skipped: indexes.filter((index) => protectedScan.indexes.has(index)).map((index) => ({ text: `p_${index}`, reason: "位于参考文献区" })),
+          dryRun,
+          detail: applied.length === 0 && outcome.already.length === 0
+            ? "未在目标段落中找到引用标记。"
+            : `待处理或已处理 ${applied.length} 处，已符合 ${outcome.already.length} 处。`,
+          writeUncertain: outcome.writeUncertain,
+        };
+        if (!passed) return { ...toolErr("AdapterFailure", "引用上标写入后读回不一致。"), data, verification, warnings };
+        return toolOk(data, { verification, warnings });
       }
 
       // ---------------- 写：版面 ----------------

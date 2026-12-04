@@ -258,13 +258,14 @@ export async function insertText(
   text: string,
   location: "before" | "after" | "start" | "end",
   options: { dryRun?: boolean } = {},
-): Promise<WriteOutcome<{ location: string; text: string }>> {
+): Promise<WriteOutcome<{ location: string; text: string; writeUncertain?: true }>> {
   const dryRun = options.dryRun === true;
+  const data = { location, text };
+  if (dryRun) return { ok: true, dryRun, data };
+
+  let writeSent = false;
   try {
-    if (dryRun) {
-      return { ok: true, dryRun: true, data: { location, text } };
-    }
-    await runInWord(async (context) => {
+    const actual = await runInWord(async (context) => {
       const range = await resolveTargetRange(context, target);
       const map: Record<typeof location, "Before" | "After" | "Start" | "End"> = {
         before: "Before",
@@ -272,22 +273,34 @@ export async function insertText(
         start: "Start",
         end: "End",
       };
-      range.insertText(text, map[location]);
+      const inserted = range.insertText(text, map[location]);
+      writeSent = true;
       await context.sync();
+      inserted.load("text");
+      await context.sync();
+      return inserted.text;
     });
-    // 读回校验：插入后目标文本应包含插入内容（无法精确断言位置，故用包含关系）。
-    const after = await readTargetText(target);
-    const containsText = after.includes(text);
+    // Word can represent a paragraph break as CR, LF, or CRLF.
+    const expected = text.replace(/\r\n?/g, "\n");
+    const after = actual.replace(/\r\n?/g, "\n");
+    const matches = after === expected;
     const verification: VerificationResult = {
-      passed: containsText,
+      passed: matches,
       level: "content",
-      checks: [check("插入文本可见", true, containsText, `读回文本长度 ${after.length}`)],
-      warnings: containsText ? [] : ["插入后未在目标范围读回插入内容，请人工确认"],
-      rollbackRecommended: !containsText,
+      checks: [check("插入文本与批准内容一致", true, matches, `计划长度 ${expected.length}，读回长度 ${after.length}`)],
+      warnings: matches ? [] : ["请核对插入位置的内容后再重试。"],
+      rollbackRecommended: !matches,
     };
-    return { ok: verification.passed, dryRun: false, data: { location, text }, verification, ...(verification.passed ? {} : { error: verificationFailure(verification) }) };
+    if (matches) return { ok: true, dryRun, data, verification };
+    return { ok: false, dryRun, data: { ...data, writeUncertain: true }, verification, error: verificationFailure(verification) };
   } catch (error) {
-    return { ok: false, dryRun, error: toOutcomeError(error) };
+    if (!writeSent) return { ok: false, dryRun, error: toOutcomeError(error) };
+    return {
+      ok: false,
+      dryRun,
+      data: { ...data, writeUncertain: true },
+      error: { code: "UnknownResult", message: `Word 未能确认插入结果（${toOutcomeError(error).message}）。请核对插入位置的内容。` },
+    };
   }
 }
 
@@ -418,6 +431,53 @@ export async function formatText(
       rollbackRecommended: checks.some((c) => !c.passed),
     };
     return { ok: verification.passed, dryRun: false, data: { before, applied: normalized }, verification, ...(verification.passed ? {} : { error: verificationFailure(verification) }) };
+  } catch (error) {
+    return { ok: false, dryRun, error: toOutcomeError(error) };
+  }
+}
+
+export async function setParagraphsBold(
+  targets: Array<{ index: number; text?: string }>,
+  bold: boolean,
+  dryRun: boolean,
+): Promise<WriteOutcome<{ applied: number; undoSteps: number; changedCount: number; alreadyCount: number; writeUncertain?: boolean }>> {
+  if (targets.length === 0) return emptyPatchOutcome("format_text", "请指定需要修改的段落。", dryRun);
+  try {
+    return await runInWord(async (context) => {
+      const paragraphs = context.document.body.paragraphs;
+      paragraphs.load("items");
+      await context.sync();
+      const rows = targets.map(({ index, text }) => {
+        const paragraph = paragraphs.items[index];
+        if (!paragraph) throw new OfficeCallError("ItemNotFound", `段落下标越界：${index}`);
+        paragraph.load("text");
+        const font = paragraph.getRange("Content").font;
+        font.load("bold");
+        return { index, text, paragraph, font };
+      });
+      await context.sync();
+      if (rows.some(({ text, paragraph }) => text !== undefined && paragraph.text !== text)) {
+        throw new OfficeCallError("InvalidArgument", "部分目标段落已经变化，请重新预览。");
+      }
+      const changes = rows.filter(({ font }) => font.bold !== bold);
+      const data = { applied: changes.length, undoSteps: 0, changedCount: changes.length, alreadyCount: rows.length - changes.length };
+      if (dryRun) return { ok: true, dryRun, data };
+      try {
+        if (changes.length > 0) {
+          for (const { font } of changes) font.bold = bold;
+          await context.sync();
+          data.undoSteps = 1;
+          for (const { font } of rows) font.load("bold");
+          await context.sync();
+        }
+      } catch (error) {
+        return { ok: false, dryRun, data: { ...data, writeUncertain: true }, error: toOutcomeError(error) };
+      }
+      const checks = rows.map(({ index, font }) => check(`第 ${index + 1} 段加粗`, bold, font.bold));
+      const passed = checks.every((item) => item.passed);
+      const verification: VerificationResult = { passed, level: "format", checks, warnings: [], rollbackRecommended: !passed };
+      return { ok: passed, dryRun, data: { ...data, writeUncertain: !passed }, verification, ...(passed ? {} : { error: verificationFailure(verification) }) };
+    });
   } catch (error) {
     return { ok: false, dryRun, error: toOutcomeError(error) };
   }

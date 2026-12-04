@@ -9,7 +9,7 @@
 /** 每次请求都必须携带的三个鉴权头 + Origin。 */
 export interface LocalServiceAuth {
   token: string;
-  /** 服务基址，例如 http://127.0.0.1:5179。 */
+  /** 服务基址，例如 http://127.0.0.1:5181。 */
   baseUrl: string;
   /** 可注入以便单测；默认用 crypto.randomUUID。 */
   nonceFactory?: () => string;
@@ -103,7 +103,10 @@ export function resolveBaseUrl(baseUrl: string): string {
   if (typeof window === "undefined" || window.location.protocol !== "https:") return base;
   const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)$/i.exec(base);
   if (!match) return base;
-  const prefix = PROXY_BY_PORT[match[1] ?? ""];
+  // Earlier versions saved 5179 as the local development default.
+  const legacyDevPort = match[1] === "5179" && window.location.host === "localhost:3000" && import.meta.env.DEV;
+  const port = legacyDevPort ? "5181" : match[1];
+  const prefix = PROXY_BY_PORT[port ?? ""];
   return prefix ?? base;
 }
 

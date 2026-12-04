@@ -22,20 +22,22 @@ interface Recorded {
 }
 
 /** 记录哪些文本片段被设成了上标，并让 search 能命中它们。 */
-function installWordMock(paragraphTexts: string[]): Recorded {
+function installWordMock(paragraphTexts: string[], ignoreWrites = false): Recorded {
   const recorded: Recorded = { superscriptTargets: [] };
+  const runs = new Map<string, ReturnType<typeof makeSearchRange>>();
 
   const makeSearchRange = (text: string) => {
     // 用 getter/setter 而不是普通字段：writer 会先读 superscript 判断"是否已上标"，
     // 再赋值写入。普通字段无法同时观察到这两步。
     let superscript = false;
     return {
+      text,
       font: {
         get superscript() {
           return superscript;
         },
         set superscript(value: boolean) {
-          superscript = value;
+          if (!ignoreWrites) superscript = value;
           if (value) recorded.superscriptTargets.push(text);
         },
         load: () => undefined,
@@ -44,7 +46,7 @@ function installWordMock(paragraphTexts: string[]): Recorded {
     };
   };
 
-  const makeRange = (text: string) => {
+  const makeRange = (text: string, paragraphIndex: number) => {
     const font = {
       superscript: false,
       load: () => undefined,
@@ -53,8 +55,11 @@ function installWordMock(paragraphTexts: string[]): Recorded {
       text,
       font,
       search: (needle: string) => {
-        // 简化：命中即返回一个可写的子范围。
-        const items = text.includes(needle) ? [makeSearchRange(needle)] : [];
+        const items = text.split(needle).slice(1).map((_, occurrence) => {
+          const key = `${paragraphIndex}:${needle}:${occurrence}`;
+          if (!runs.has(key)) runs.set(key, makeSearchRange(needle));
+          return runs.get(key)!;
+        });
         return { items, load: () => undefined };
       },
       insertText: () => undefined,
@@ -64,11 +69,11 @@ function installWordMock(paragraphTexts: string[]): Recorded {
   };
 
   const paragraphs = {
-    items: paragraphTexts.map((text) => ({
+    items: paragraphTexts.map((text, index) => ({
       text,
       style: "Normal",
       font: { superscript: false, load: () => undefined },
-      getRange: () => makeRange(text),
+      getRange: () => makeRange(text, index),
       load: () => undefined,
     })),
     load: () => undefined,
@@ -76,8 +81,8 @@ function installWordMock(paragraphTexts: string[]): Recorded {
 
   const context = {
     document: {
-      body: { paragraphs, getRange: () => makeRange("") },
-      getSelection: () => makeRange(""),
+      body: { paragraphs, getRange: () => makeRange("", -1) },
+      getSelection: () => makeRange("", -1),
       styles: { items: [], load: () => undefined },
     },
     sync: async () => undefined,
@@ -184,5 +189,22 @@ describe("set_superscript 的引用保护", () => {
 
     expect(result.ok).toBe(true);
     expect(recorded.superscriptTargets).toEqual([]);
+  });
+
+  it("重复标记分别读回，第二次执行报告原本已符合", async () => {
+    const nodes = [{ anchorId: "p_0", text: "正文[1]，重复[1]。" }];
+    const recorded = installWordMock(nodes.map((node) => node.text));
+    const { executeTool } = await import("./toolExecutor.js");
+    const execute = () => executeTool("set_superscript", { anchorIds: ["p_0"] }, makeContext(nodes) as never);
+    expect(await execute()).toMatchObject({ ok: true, data: { changedCount: 2, alreadyCount: 0 }, verification: { passed: true } });
+    expect(await execute()).toMatchObject({ ok: true, data: { changedCount: 0, alreadyCount: 2, undoSteps: 0 }, verification: { passed: true } });
+    expect(recorded.superscriptTargets).toEqual(["[1]", "[1]"]);
+  });
+
+  it("写入次数吻合但字体属性未变化时报告失败", async () => {
+    installWordMock(NODES.map((node) => node.text), true);
+    const { executeTool } = await import("./toolExecutor.js");
+    const result = await executeTool("set_superscript", { anchorIds: ["p_0"] }, makeContext(NODES) as never);
+    expect(result).toMatchObject({ ok: false, verification: { passed: false, checks: [{ passed: false }, { passed: false }] } });
   });
 });

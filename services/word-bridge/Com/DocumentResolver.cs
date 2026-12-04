@@ -264,6 +264,27 @@ public sealed class DocumentResolver
     }
 
     /// <summary>
+    /// 对外暴露的文档指纹：写入前核对版本、写入后推进版本都用它。
+    ///
+    /// 与 <c>BridgeSessionInfo.Fingerprint</c> 是同一个函数——两处各算一遍的话，
+    /// "写入前"与"会话列表里看到的"永远对不上，核对就变成了摆设。
+    /// </summary>
+    public static string? FingerprintOf(object document)
+    {
+        try
+        {
+            var paragraphs = ComBridge.Get(document, "Paragraphs");
+            var count = paragraphs is null ? 0 : ComBridge.GetInt(paragraphs, "Count");
+            ComBridge.Release(paragraphs);
+            return ComputeFingerprint(document, count);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// 内容指纹：对 (段落数, 首段哈希, 末段哈希, 样式集合哈希) 组合哈希。
     /// 与 <c>@word-agent/intel</c> 的 <c>documentFingerprint</c> 语义一致（计划 4.9.2 第 2 步）。
     /// </summary>

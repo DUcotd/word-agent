@@ -99,7 +99,17 @@ export function checkPolicy(
   };
 }
 
-/** 从操作参数里取出目标锚点，供保护区域判定使用。 */
+/**
+ * 从操作参数里取出目标锚点，供保护区域判定使用。
+ *
+ * 只看顶层 `anchorId` / `anchorIds` 是不够的——**真正要改的东西可能在 `range` 里**。
+ * `delete_range` 的契约就是 `{ range: { startParagraph, endParagraph } | { anchorId } }`：
+ * 顶层根本没有锚点，于是"删除参考文献那一段"在保护检查里一个目标都没命中，
+ * 计划一旦获批，删除范围就可以包含已标记为受保护的段落。
+ *
+ * 这里把 `range` 也展开成锚点（锚点形式与段落区间两种写法都支持），
+ * 让保护判定看到的是**实际会被改动的段落集合**。
+ */
 export function targetAnchorIdsOf(args: Record<string, unknown>): string[] {
   const out: string[] = [];
   const single = args.anchorId;
@@ -108,8 +118,48 @@ export function targetAnchorIdsOf(args: Record<string, unknown>): string[] {
   if (Array.isArray(many)) {
     for (const id of many) if (typeof id === "string") out.push(id);
   }
+  for (const id of rangeAnchorIdsOf(args.range)) out.push(id);
+  return [...new Set(out)];
+}
+
+/**
+ * 把 `range` 展开成 `p_N` 锚点。
+ *
+ * 支持三种写法（与 toolExecutor 的 delete_range / read_paragraphs 解析保持一致）：
+ * - `{ anchorId: "p_7" }`；
+ * - `{ startParagraph: 7 }`（单段）；
+ * - `{ startParagraph: 5, endParagraph: 9 }`（区间，**闭区间**，展开成 p_5…p_9）。
+ *
+ * 区间必须完整展开：只取起点会让"从第 5 段删到第 9 段"里的 6/7/8 完全绕过保护检查。
+ */
+export function rangeAnchorIdsOf(range: unknown): string[] {
+  if (!range || typeof range !== "object" || Array.isArray(range)) return [];
+  const record = range as Record<string, unknown>;
+  const out: string[] = [];
+  if (typeof record.anchorId === "string") out.push(record.anchorId);
+
+  const start = typeof record.startParagraph === "number" ? Math.max(0, Math.floor(record.startParagraph)) : null;
+  const endRaw = typeof record.endParagraph === "number" ? Math.floor(record.endParagraph) : start;
+  if (start !== null && endRaw !== null && endRaw >= start) {
+    /*
+     * 上限保护：模型可能给出 startParagraph:0 / endParagraph:9999。
+     * 展开一万个锚点既没必要也会拖慢判定——真正的护栏在 toolExecutor（单次 50 段），
+     * 这里只把区间限制在一个足够覆盖任何合法删除的宽度上。
+     */
+    const end = Math.min(endRaw, start + MAX_RANGE_EXPANSION - 1);
+    for (let index = start; index <= end; index += 1) out.push(`p_${index}`);
+  }
   return out;
 }
+
+/**
+ * 区间展开的上限。
+ *
+ * 取 200：单次删除的上限是 50 段（toolExecutor 的 MAX_DELETE_PARAGRAPHS），
+ * 200 足够覆盖"模型给了一个更宽的区间但会被执行层拒绝"的情形——
+ * 保护判定要在拒绝之前就看到真实范围，不能因为区间宽就先放弃检查。
+ */
+export const MAX_RANGE_EXPANSION = 200;
 
 /** 任务窗格里共用的 PolicyEngine 实例（高风险清单用 protocol 默认）。 */
 export const defaultPolicyEngine = new PolicyEngine();

@@ -272,10 +272,27 @@ export interface StoredOperation {
   operationCount: number;
   undoSteps?: number;
   snapshotId?: string | null;
+  /** 这次执行发生在哪份文档上、当时的文档版本（撤销前必须核对）。 */
+  documentId?: string | null;
+  documentVersion?: string | null;
+  /** 这份快照属于哪份文档（跨文档恢复时必须核对）。 */
+  snapshotDocumentId?: string | null;
   /** 「成功了但你需要知道」的逐条提示。 */
   warnings?: string[];
   /** 读回校验是否通过；未做校验时缺省。 */
   verificationPassed?: boolean;
+  /**
+   * 这次执行改了一部分就失败了。
+   *
+   * 必须落库：失败消息只在执行那一刻可见，而"文档里到底动过没有"
+   * 是用户事后最需要知道的。把部分写入当成"什么都没发生"，
+   * 用户会认为不需要检查文档——而实际上有几段已经被改了。
+   */
+  partialWrite?: boolean;
+  /** 有写入结果未知（写进去了但没通过读回校验）。 */
+  writeUncertain?: boolean;
+  /** 实际改动过的锚点（只存锚点，不存正文）。 */
+  changedTargets?: string[];
 }
 
 /**

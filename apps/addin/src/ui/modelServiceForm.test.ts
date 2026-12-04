@@ -30,14 +30,8 @@ describe("设置页的信息层级", () => {
     expect(source).toMatch(/<AccordionHeader>\{t\("settings\.localServices"\)\}<\/AccordionHeader>/);
   });
 
-  it("折叠区默认收起（不能给 defaultOpenItems）", () => {
-    /*
-     * 给了 defaultOpenItems 就等于没折叠：用户打开设置页看到的还是那一墙控件。
-     * 断言的是"没有这个属性"，所以必须用正则匹配 JSX 形态，而不是查字符串出现。
-     */
-    expect(source).not.toMatch(/defaultOpenItems/);
-    // 受控展开：初始值是空数组 = 全部收起。断言的是这个初始值本身。
-    expect(source).toMatch(/useState<string\[\]>\(\[\]\)/);
+  it("首次连接或从对话打开设置时显示网关设置", () => {
+    expect(source).toMatch(/openGateway \|\| !loadGatewayToken\(\)\.trim\(\) \? \["advanced"\] : \[\]/);
     expect(source).toMatch(/openItems=\{openSections\}/);
   });
 
@@ -53,11 +47,10 @@ describe("设置页的信息层级", () => {
     expect(source).toMatch(/\{\(addingNew \|\| !hasProviders\) && \(/);
   });
 
-  it("每一项仍然在，只是收起来了（不是删掉功能）", () => {
+  it("保留高级模型参数与可选服务配置", () => {
     for (const key of [
       "settings.temperature",
       "settings.maxTokens",
-      "settings.runMode",
       "settings.snapshotUsage",
       "settings.bridgeUrl",
       "settings.pdfUrl",

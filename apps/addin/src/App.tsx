@@ -1,5 +1,13 @@
-import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, MessageBar, MessageBarBody, Tab, TabList, makeStyles, tokens } from "@fluentui/react-components";
+import {
+  Chat20Regular,
+  DocumentBulletList20Regular,
+  DocumentSparkle20Regular,
+  History20Regular,
+  Pulse20Regular,
+  Settings20Regular,
+} from "@fluentui/react-icons";
 import type { OfficeHostInfo } from "./office/host.js";
 import { ChatPanel } from "./ui/ChatPanel.js";
 import { SettingsPanel } from "./ui/SettingsPanel.js";
@@ -26,15 +34,24 @@ import { analyzeDocumentXml, readMainDocumentXml, type DocumentXmlAnalysis } fro
 import type { DocumentNode, ReferenceEntry } from "@word-agent/protocol";
 import { hashText } from "./office/hash.js";
 import { createIndexFromSnapshot } from "./ui/ChatPanel.js";
+import type { DocumentTurn } from "./agent/documentChat.js";
 import { buildCapabilityMatrix, probeOfficeRequirementSets } from "./office/capabilities.js";
 import { detectUndoSupport } from "./office/undo.js";
 import { revealParagraph } from "./office/navigation.js";
 import { anchorIdToParagraphIndex } from "./agent/toolExecutor.js";
-import { toHostDiagnostics } from "./office/host.js";
+import { describeOfficeConnectionIssue, readDocumentFacts, toHostDiagnostics } from "./office/host.js";
 import { normalizeOfficeError } from "./office/errors.js";
 import { describeIndexFailure, probeWordChannel } from "./office/indexFailure.js";
 
 export type ShellTab = "chat" | "map" | "history" | "diagnostics" | "settings";
+
+const SHELL_TABS = [
+  { value: "chat", label: "app.tab.chat", Icon: Chat20Regular },
+  { value: "map", label: "app.tab.map", Icon: DocumentBulletList20Regular },
+  { value: "history", label: "app.tab.history", Icon: History20Regular },
+  { value: "diagnostics", label: "app.tab.diagnostics", Icon: Pulse20Regular },
+  { value: "settings", label: "app.tab.settings", Icon: Settings20Regular },
+] as const;
 
 /**
  * 建立索引时最多读取多少段。
@@ -49,25 +66,7 @@ export type ShellTab = "chat" | "map" | "history" | "diagnostics" | "settings";
 export const MAX_INDEXED_PARAGRAPHS = 2000;
 
 const useStyles = makeStyles({
-  root: { display: "flex", flexDirection: "column", height: "100vh", minWidth: 0 },
-  header: {
-    display: "flex",
-    alignItems: "center",
-    gap: "8px",
-    flexWrap: "wrap",
-    padding: "4px 8px",
-    borderBottom: `1px solid ${tokens.colorNeutralStroke2}`,
-  },
-  title: { fontSize: "13px", fontWeight: 600 },
-  meta: { fontSize: "11px", opacity: 0.65 },
-  body: { flex: 1, minHeight: 0, overflowY: "auto", padding: "8px" },
-  /*
-   * 对话页必须固定为一屏：外层 body 不允许滚动，消息列表自己滚。
-   * 之前 body 是 overflowY:auto + ChatPanel height:100%，两者叠加出 8px 的
-   * 外层滚动条，底部的输入框和审批卡片会被带着走/裁掉一半。
-   */
-  bodyChat: { flex: 1, minHeight: 0, overflow: "hidden", padding: "8px", display: "flex", flexDirection: "column" },
-  operationDetails: { flexShrink: 0, maxHeight: "28%", overflowY: "auto", borderTop: `1px solid ${tokens.colorNeutralStroke2}`, paddingTop: "4px" },
+  operationDetails: { flexShrink: 0, maxHeight: "28%", overflowY: "auto", borderTop: `1px solid ${tokens.colorNeutralStroke2}`, padding: "6px var(--wa-pane-padding)" },
   operationSummary: { cursor: "pointer", fontSize: "11px", opacity: 0.8, userSelect: "none" },
   /*
    * 横幅必须能换行。
@@ -76,7 +75,7 @@ const useStyles = makeStyles({
    * 往往有上百字——在 320px 的侧栏里会被右侧裁掉，用户只看到半句话，
    * 正好丢掉"该怎么办"那一半。
    */
-  banner: { margin: "0 8px", minWidth: 0 },
+  banner: { margin: "8px var(--wa-pane-padding) 0", minWidth: 0 },
   bannerBody: { wordBreak: "break-word", overflowWrap: "anywhere", whiteSpace: "normal", lineHeight: 1.5, display: "flex", alignItems: "flex-start", gap: "6px" },
   bannerText: { flex: 1, minWidth: 0 },
   bannerClose: { flexShrink: 0 },
@@ -262,6 +261,7 @@ function indexFromParagraphs(
       references,
       builtAt: new Date().toISOString(),
     },
+    paragraphCoverage: { total: paragraphs.length, live: false },
     /*
      * stats 必须如实填：它是 Phase 0 性能基线的数据来源，编造数字比缺失更糟。
      * 这里的每一个数字都来自**真实解析到的 XML**，不是估计值。
@@ -415,6 +415,8 @@ async function createSessionResilient(
 }
 
 function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
+  const [openGatewaySettings, setOpenGatewaySettings] = useState(false);
+  const documentReadRevision = useRef(0);
   const styles = useStyles();
   const { state, dispatch } = useAppStore();
   /*
@@ -454,6 +456,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
    */
   useEffect(() => {
     const loaded = loadSettingsWithStatus();
+    setLocale(loaded.settings.locale);
     // syncRunMode：把用户保存的"默认模式"变成这次会话的当前模式。
     dispatch({ type: "settings/set", settings: loaded.settings, syncRunMode: true });
     /*
@@ -474,19 +477,15 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
     }
   }, [dispatch]);
 
-  // 语言切换是全局副作用：设置一变就同步 i18n 当前语言。
-  useEffect(() => {
-    setLocale(state.settings.locale);
-  }, [state.settings.locale]);
-
   useEffect(() => {
     dispatch({ type: "host/set", host });
     dispatch({
       type: "session/set",
       session: createPlaceholderSession({ fullName: host.fullName, readOnly: host.readOnly }),
     });
-    if (!host.isWord) {
-      dispatch({ type: "banner/set", banner: { kind: "error", message: t("app.notInWord") } });
+    const officeIssue = describeOfficeConnectionIssue(host);
+    if (officeIssue) {
+      dispatch({ type: "banner/set", banner: { kind: "error", message: officeIssue.message } });
     }
   }, [dispatch, host]);
 
@@ -503,6 +502,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
    * 避免每次开侧栏都去碰 Word 对象模型。
    */
   useEffect(() => {
+    if (!host.isWord) return;
     let cancelled = false;
     void (async () => {
       try {
@@ -526,6 +526,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
   // 后台建立真实会话与索引：不阻塞首屏，失败只提示不白屏。
   useEffect(() => {
     let cancelled = false;
+    const revision = documentReadRevision.current;
     /*
      * 不在 Word 里就直接跳过。
      *
@@ -540,7 +541,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
        * 放在 try 之外，因为探测本身永不抛错。
        */
       const channel = await probeWordChannel();
-      if (cancelled) return;
+      if (cancelled || revision !== documentReadRevision.current) return;
       try {
         /*
          * 会话建立**不再能让索引陪葬**。
@@ -549,7 +550,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
          * 失败时降级根本没机会跑——用户看到的「已自动重试并降级」是假的。
          */
         const { tracker, degraded } = await createSessionResilient(host);
-        if (cancelled) return;
+        if (cancelled || revision !== documentReadRevision.current) return;
         dispatch({ type: "session/set", session: tracker.current });
         dispatch({ type: "runtime/set", sessionTracker: tracker });
 
@@ -567,7 +568,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
          * 三次都失败才报错，且报错里给出可操作的建议，而不是裸的错误码。
          */
         const read = await readSnapshotWithFallback(tracker.current);
-        if (cancelled) return;
+        if (cancelled || revision !== documentReadRevision.current) return;
         /*
          * 会话降级与快照警告一起展示：两者都是"能用，但有东西没读到"。
          * 分开显示会让用户以为出了两个问题。
@@ -580,7 +581,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
         // 索引与快照一起建立：写操作依赖它把 anchorId 解析回段落。
         dispatch({ type: "runtime/set", documentIndex: createIndexFromSnapshot(read.snapshot) });
       } catch (error) {
-        if (cancelled) return;
+        if (cancelled || revision !== documentReadRevision.current) return;
         dispatch({
           type: "banner/set",
           banner: {
@@ -622,13 +623,16 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
   const rebuildDocumentView = useCallback(async () => {
     const tracker = state.sessionTracker;
     if (!tracker) return;
+    const revision = ++documentReadRevision.current;
     try {
       await tracker.refresh();
-      dispatch({ type: "session/set", session: tracker.current });
       const read = await readDocumentSnapshot({ session: tracker.current, maxParagraphs: MAX_INDEXED_PARAGRAPHS });
+      if (revision !== documentReadRevision.current) return;
+      dispatch({ type: "session/set", session: tracker.current });
       dispatch({ type: "snapshot/set", snapshot: read.snapshot, warnings: read.warnings });
       dispatch({ type: "runtime/set", documentIndex: createIndexFromSnapshot(read.snapshot) });
     } catch (error) {
+      if (revision !== documentReadRevision.current) return;
       dispatch({
         type: "banner/set",
         banner: { kind: "warning", message: t("banner.refreshFailed", { message: (error as Error).message }) },
@@ -664,56 +668,41 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
     });
   }, [dispatch, rebuildDocumentView]);
 
-  /**
-   * 发送前确认索引是最新的。
-   *
-   * 为什么需要：索引只在启动时建一次、以及 AI 自己写完时重建。
-   * 但用户完全可能在两次提问之间**自己手动改文档**——删掉一段、插入一章。
-   * 那时 anchorId 已经全部偏移，AI 却还按旧索引定位，
-   * 于是"改第 12 段"实际改到了第 11 段，而读回校验看的是它自己写进去的内容，还会"通过"。
-   *
-   * 先 refresh 再比对：内容没变就什么都不做（避免大文档每次都重建），
-   * 变了才重建并明确告诉用户"文档已变化，索引已刷新"。
-   */
-  const ensureFreshIndex = useCallback(async (): Promise<void> => {
-    const tracker = state.sessionTracker;
-    if (!tracker) return;
-    try {
-      const before = tracker.current.observedVersion;
-      await tracker.refresh();
-      const after = tracker.current.observedVersion;
-      dispatch({ type: "session/set", session: tracker.current });
-      if (before === after) return;
-
-      const read = await readDocumentSnapshot({ session: tracker.current, maxParagraphs: MAX_INDEXED_PARAGRAPHS });
-      dispatch({ type: "snapshot/set", snapshot: read.snapshot, warnings: read.warnings });
-      dispatch({ type: "runtime/set", documentIndex: createIndexFromSnapshot(read.snapshot) });
-      dispatch({
-        type: "banner/set",
-        banner: { kind: "info", message: t("banner.documentChanged") },
-      });
-    } catch {
-      // 刷新失败不阻断提问：读操作仍然可用，只是可能定位到旧锚点。
-      // 写操作另有版本闸门兜底（executePlan 会拒绝版本不一致的计划）。
+  const readChatDocument = useCallback(async (signal?: AbortSignal): Promise<DocumentTurn> => {
+    if (!host.isWord) throw new Error(t("chat.notReady"));
+    const revision = ++documentReadRevision.current;
+    const facts = readDocumentFacts();
+    let tracker = state.sessionTracker?.current.fullName === facts.fullName ? state.sessionTracker : null;
+    let degraded: string | null = null;
+    if (tracker) {
+      try {
+        const current = tracker;
+        await withStage("refresh", () => current.refresh());
+        if (current.current.fullName !== facts.fullName) tracker = null;
+      } catch {
+        tracker = null;
+      }
     }
-  }, [dispatch, state.sessionTracker]);
-
-  const header = useMemo(
-    () => (
-      <div className={styles.header}>
-        <span className={styles.title}>{t("app.title")}</span>
-        <span className={styles.meta}>
-          {host.host} · {host.platform} · {host.officeVersion}
-        </span>
-        {host.readOnly && (
-          <Badge appearance="tint" color="warning" size="small">
-            {t("app.readonly")}
-          </Badge>
-        )}
-      </div>
-    ),
-    [host, styles.header, styles.meta, styles.title],
-  );
+    if (!tracker) {
+      const result = await createSessionResilient({ ...host, ...facts });
+      tracker = result.tracker;
+      degraded = result.degraded;
+    }
+    signal?.throwIfAborted();
+    const session = tracker.current;
+    const read = await readSnapshotWithFallback(session);
+    signal?.throwIfAborted();
+    const index = createIndexFromSnapshot(read.snapshot);
+    if (revision === documentReadRevision.current) {
+      dispatch({ type: "session/set", session });
+      dispatch({ type: "snapshot/set", snapshot: read.snapshot, warnings: degraded ? [degraded, ...read.warnings] : read.warnings });
+      dispatch({ type: "runtime/set", sessionTracker: tracker, documentIndex: index });
+    }
+    return {
+      session, tracker, snapshot: read.snapshot, index,
+      coverage: { total: read.paragraphCoverage?.total ?? read.stats.paragraphCount, live: !degraded && read.paragraphCoverage?.live === true },
+    };
+  }, [dispatch, host, state.sessionTracker]);
 
   /*
    * 同一条降级说明只展示一次。即使上层某条路径重复追加了警告，
@@ -722,8 +711,43 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
   const snapshotWarnings = [...new Set(state.snapshotWarnings)];
 
   return (
-    <div className={styles.root}>
-      {header}
+    <div className="wa-shell" lang={state.settings.locale}>
+      <header className="wa-shell-header">
+        <div className="wa-shell-masthead">
+          <div className="wa-shell-wordmark">
+            <span className="wa-shell-mark" aria-hidden="true"><DocumentSparkle20Regular /></span>
+            <span>{t("app.title")}</span>
+          </div>
+          {host.isWord && (
+            <div className="wa-shell-status">
+              {(state.session?.readOnly ?? host.readOnly) && (
+                <Badge appearance="tint" color="warning" size="small">{t("app.readonly")}</Badge>
+              )}
+              <span className="wa-host-status" title={`${host.host} · ${host.platform} · ${host.officeVersion}`}>
+                <span className="wa-host-dot" aria-hidden="true" />
+                {t("app.hostConnected")}
+              </span>
+            </div>
+          )}
+        </div>
+        <TabList
+          className="wa-shell-nav"
+          aria-label={t("app.navigation")}
+          selectedValue={tab}
+          onTabSelect={(_, data) => { setOpenGatewaySettings(false); setTab(data.value as ShellTab); }}
+          size="small"
+        >
+          {SHELL_TABS.map(({ value, label, Icon }) => (
+            <Tab key={value} value={value} id={`wa-tab-${value}`} aria-controls="wa-panel" className="wa-shell-tab"
+              disabled={value === "history" && (state.busy || state.planExecution?.status === "running")}>
+              <span className="wa-shell-tab-label">
+                <Icon aria-hidden="true" />
+                <span>{t(label)}</span>
+              </span>
+            </Tab>
+          ))}
+        </TabList>
+      </header>
       {state.banner && (
         <div className={styles.banner}>
           <MessageBar intent={state.banner.kind === "error" ? "error" : state.banner.kind === "warning" ? "warning" : "info"}>
@@ -759,22 +783,20 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
           </MessageBar>
         </div>
       )}
-      <TabList selectedValue={tab} onTabSelect={(_, data) => setTab(data.value as ShellTab)} size="small">
-        <Tab value="chat">{t("app.tab.chat")}</Tab>
-        <Tab value="map">{t("map.title")}</Tab>
-        <Tab value="history">{t("app.tab.history")}</Tab>
-        <Tab value="diagnostics">{t("app.tab.diagnostics")}</Tab>
-        <Tab value="settings">{t("app.tab.settings")}</Tab>
-      </TabList>
-      <div className={tab === "chat" ? styles.bodyChat : styles.body}>
-        {tab === "chat" && (
-          <>
+      <div
+        id="wa-panel"
+        role="tabpanel"
+        aria-labelledby={`wa-tab-${tab}`}
+        className={tab === "chat" ? "wa-shell-body wa-shell-body-chat" : "wa-shell-body"}
+      >
+        <div className="wa-chat-tab" hidden={tab !== "chat"}>
             <ChatPanel
+              active={tab === "chat"}
               undoAvailable={undoAvailable}
               onAfterUndo={() => void handleAfterUndoRedo()}
               onDocumentChanged={() => void rebuildDocumentView()}
-              onBeforeSend={ensureFreshIndex}
-              onOpenSettings={() => setTab("settings")}
+              readDocument={readChatDocument}
+              onOpenSettings={() => { setOpenGatewaySettings(true); setTab("settings"); }}
             />
             {state.operationLog.length > 0 && (
               <details className={styles.operationDetails}>
@@ -785,13 +807,14 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
                   entries={state.operationLog}
                   showTitle={false}
                   undoAvailable={undoAvailable}
+                  // 恢复前要核对文档身份：历史会话里的快照属于**当时**那份文档。
+                  currentDocumentId={state.session?.officeDocumentId ?? null}
                   onAfterUndoRedo={() => void handleAfterUndoRedo()}
                   onAfterRestore={() => void handleAfterRestore()}
                 />
               </details>
             )}
-          </>
-        )}
+        </div>
         {tab === "map" && (
           <DocumentMap
             snapshot={state.snapshot}
@@ -818,7 +841,7 @@ function Shell({ host }: { host: OfficeHostInfo }): React.ReactElement {
             <DiagnosticsPanel />
           </Suspense>
         )}
-        {tab === "settings" && <SettingsPanel />}
+        {tab === "settings" && <SettingsPanel openGateway={openGatewaySettings} />}
       </div>
     </div>
   );

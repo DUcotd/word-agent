@@ -61,7 +61,7 @@ export type LoopEvent =
   | { type: "tool-end"; record: ToolCallRecord }
   | { type: "plan"; plan: EditPlan }
   | { type: "notice"; level: "info" | "warning"; message: string }
-  | { type: "done"; finishReason: "complete" | "needs-approval" | "budget" | "cancelled" | "error" };
+  | { type: "done"; finishReason: "complete" | "needs-approval" | "budget" | "cancelled" | "error"; error?: { code: string; message: string } };
 
 /** 单轮流式响应的抽象。由 Gateway 客户端实现。 */
 export interface StreamRoundResult {
@@ -76,7 +76,7 @@ export interface StreamRoundResult {
 export interface ToolLoopDeps {
   /** 发起一轮对话并流式返回。调用方负责真正的 HTTP。 */
   streamRound(input: { messages: ChatMessage[]; tools: ToolSpec[] }): AsyncIterable<
-    { type: "delta"; text: string } | { type: "round"; result: StreamRoundResult } | { type: "error"; message: string }
+    { type: "delta"; text: string } | { type: "round"; result: StreamRoundResult } | { type: "error"; message: string; code?: string }
   >;
   /** 工具上下文工厂：每轮重新取，保证版本号是最新的。 */
   makeContext(): Promise<ToolExecutionContext>;
@@ -168,21 +168,26 @@ export async function* runToolLoop(
           });
 
     let roundResult: StreamRoundResult | null = null;
-    let streamError: string | null = null;
+    let streamError: { code: string; message: string } | null = null;
 
     for await (const event of deps.streamRound({ messages, tools })) {
       if (event.type === "delta") {
         yield { type: "text", text: event.text };
       } else if (event.type === "error") {
-        streamError = event.message;
+        streamError = { code: event.code ?? "ModelError", message: event.message };
       } else if (event.type === "round") {
         roundResult = event.result;
       }
     }
 
+    if (deps.signal?.aborted || roundResult?.finishReason === "cancelled") {
+      yield { type: "done", finishReason: "cancelled" };
+      return;
+    }
+
     if (streamError) {
-      yield { type: "notice", level: "warning", message: streamError };
-      yield { type: "done", finishReason: "error" };
+      yield { type: "notice", level: "warning", message: streamError.message };
+      yield { type: "done", finishReason: "error", error: streamError };
       return;
     }
 

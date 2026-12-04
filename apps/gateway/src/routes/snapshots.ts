@@ -19,7 +19,13 @@
 
 import type { FastifyInstance } from "fastify";
 import { join } from "node:path";
-import { EncryptedSnapshotStore, DerivedKeyProvider } from "@word-agent/tools/snapshots";
+import {
+  EncryptedSnapshotStore,
+  DerivedKeyProvider,
+  InvalidSnapshotIdError,
+  SnapshotExpiredError,
+  isValidSnapshotId,
+} from "@word-agent/tools/snapshots";
 import type { SnapshotRef } from "@word-agent/protocol";
 import { GatewayError } from "../errors.ts";
 import type { GatewayContext } from "../context.ts";
@@ -36,12 +42,34 @@ interface PutSnapshotBody {
 /** 单次上传上限：100MB 的 docx 已经远超任何真实论文/合同。 */
 const MAX_SNAPSHOT_BYTES = 100 * 1024 * 1024;
 
-/** 延迟构造：只有真正用到快照时才创建目录与密钥。 */
+/**
+ * 延迟构造：只有真正用到快照时才创建目录与密钥。
+ *
+ * 密钥派生必须带上 Gateway 自己的 token 作为秘密材料：
+ * 之前只用"机器名 + 用户名"，而同机任何进程都能读到这两样，
+ * 于是"加密落盘"退化成"防拷贝"，挡不住本机的其它进程。
+ * token 是 Gateway 自己生成、只写在本用户可读文件里的，正好补上这一环。
+ */
 function snapshotStore(ctx: GatewayContext): EncryptedSnapshotStore {
   return new EncryptedSnapshotStore({
     dir: join(ctx.config.dataDir, "snapshots"),
-    keys: new DerivedKeyProvider(),
+    keys: new DerivedKeyProvider(undefined, ctx.token),
   });
+}
+
+/**
+ * 校验路径参数里的快照 ID。
+ *
+ * 为什么要在路由层就拦：快照 ID 是**外部输入**，而存储层会把它拼进文件路径。
+ * 存储层现在也有边界校验（双保险），但在路由层拦下能给出更准确的 404，
+ * 而不是让一个 500 冒到用户面前。
+ */
+function requireSnapshotId(id: string): string {
+  if (!isValidSnapshotId(id)) {
+    // 与"不存在"同码：不向调用方透露"这个 id 形态非法"这种可利用的信息。
+    throw new GatewayError("SnapshotNotFound", `快照不存在：${id.slice(0, 40)}`, { statusCode: 404 });
+  }
+  return id;
 }
 
 /** base64 → Uint8Array，带大小校验。 */
@@ -112,21 +140,36 @@ export function registerSnapshotRoutes(app: FastifyInstance, ctx: GatewayContext
   /** 读取快照原始字节（base64）。 */
   app.get("/v1/snapshots/:id", async (request) => {
     const { id } = request.params as { id: string };
+    const safeId = requireSnapshotId(id);
     const store = snapshotStore(ctx);
     try {
-      const bytes = await store.get(id);
-      return { snapshotId: id, byteSize: bytes.byteLength, data: Buffer.from(bytes).toString("base64") };
-    } catch {
+      const bytes = await store.get(safeId);
+      return { snapshotId: safeId, byteSize: bytes.byteLength, data: Buffer.from(bytes).toString("base64") };
+    } catch (error) {
+      /*
+       * 过期与"不存在"对调用方是同一个结果（404），但日志里要能分开：
+       * 用户说"恢复失败"时，"从没存过"与"放太久过期了"的处置完全不同。
+       */
+      if (error instanceof SnapshotExpiredError) {
+        ctx.logger.info("snapshot.expired", { module: "snapshots", snapshotId: safeId });
+      } else if (error instanceof InvalidSnapshotIdError) {
+        ctx.logger.warn("snapshot.invalid_id", { module: "snapshots", snapshotId: id.slice(0, 40) });
+      }
       // 快照不存在与解密失败都归一化成 404：不向调用方泄露"文件存在但密钥不对"。
-      throw new GatewayError("SnapshotNotFound", `快照不存在或无法解密：${id}`, { statusCode: 404 });
+      throw new GatewayError("SnapshotNotFound", `快照不存在或无法解密：${safeId}`, { statusCode: 404 });
     }
   });
 
   /** 删除单份快照。 */
   app.delete("/v1/snapshots/:id", async (request) => {
     const { id } = request.params as { id: string };
+    /*
+     * 删除是最危险的一条：一次 unlink 就能删掉快照目录外的文件。
+     * 这里只接受服务端发行过的 ID 形态，存储层还会再校验一次路径边界。
+     */
+    const safeId = requireSnapshotId(id);
     const store = snapshotStore(ctx);
-    await store.delete(id);
+    await store.delete(safeId);
     return { deleted: true };
   });
 

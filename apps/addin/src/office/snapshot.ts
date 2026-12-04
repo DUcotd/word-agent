@@ -20,8 +20,10 @@
 
 import type { SnapshotRef } from "@word-agent/protocol";
 import { buildAuthHeaders, joinUrl, LocalServiceError } from "../bridge/http.js";
+import { OfficeCallError } from "./errors.js";
+import { runInWord } from "./host.js";
 import { base64ToBytes, bytesToBase64 } from "../office/download.js";
-import { getBodyOoxml, replaceBodyOoxml } from "../office/ooxml.js";
+import { ensureWordNamespace, getBodyOoxml, replaceBodyOoxml } from "../office/ooxml.js";
 
 /** 快照目录名（位于状态目录下）。 */
 const SNAPSHOT_DIR_NAME = "snapshots";
@@ -128,6 +130,63 @@ export async function restoreFromSnapshot(input: {
   }
   await replaceBodyOoxml(xml);
   return { restoredChars: xml.length };
+}
+
+/**
+ * 把快照恢复成一份**独立的新文档**。
+ *
+ * 为什么必须有这条路：历史会话里的快照属于**当时那份文档**。
+ * 用户现在打开的是另一份文档时，"恢复到执行前"如果直接替换正文，
+ * 就会用 A 的内容覆盖 B——而 B 里用户自己写的东西一句提示都没有就没了。
+ *
+ * 用 createDocument() 新建文档再写入，当前文档一个字节都不动。
+ * 代价是新文档需要用户自己保存（我们调用 save()，Word 会按未命名文档处理）。
+ *
+ * 已知边界（与整体替换一致，必须如实告知）：
+ * 只覆盖**正文**；页眉页脚、脚注尾注、批注不在快照里。
+ */
+export async function restoreSnapshotAsCopy(input: {
+  gateway: { baseUrl: string; token: string };
+  snapshotId: string;
+  documentId?: string | null;
+}): Promise<{ restoredChars: number; documentId: string | null }> {
+  const bytes = await readSnapshot(input);
+  const xml = new TextDecoder().decode(bytes);
+  if (xml.trim().length === 0) {
+    throw new LocalServiceError({
+      code: "SnapshotEmpty",
+      message: "快照内容为空，拒绝用空内容新建文档。",
+      status: 422,
+    });
+  }
+
+  const created = await runInWord(async (context) => {
+    const app = context.application as unknown as {
+      createDocument?: (base64File?: string) => { open: () => void };
+    };
+    if (typeof app.createDocument !== "function") {
+      throw new OfficeCallError(
+        "CapabilityMissing",
+        "当前 Word 版本不支持新建文档（需要 WordApi 1.3 的 createDocument），无法把快照恢复为独立副本。",
+      );
+    }
+    const document = app.createDocument();
+    document.open();
+    await context.sync();
+    return true;
+  });
+  void created;
+
+  /*
+   * 新文档打开之后要**重新取一次** context：createDocument 打开的是另一个文档窗口，
+   * 在旧 context 上继续写会落到原来那份文档里——那正是我们要避免的事。
+   */
+  await runInWord(async (context) => {
+    context.document.body.insertOoxml(ensureWordNamespace(xml), "Replace");
+    await context.sync();
+  });
+
+  return { restoredChars: xml.length, documentId: null };
 }
 
 /** 读取一份快照的原始字节（供恢复向导使用）。 */

@@ -40,6 +40,8 @@ export interface ReadSnapshotOptions {
 
 export interface ReadSnapshotResult {
   snapshot: DocumentSnapshot;
+  /** Total before the paragraph limit and whether these anchors came from the live body collection. */
+  paragraphCoverage?: { total: number; live: boolean };
   /** 读取过程的分批与耗时，直接进 Phase 0 性能基线。 */
   stats: {
     paragraphCount: number;
@@ -125,13 +127,16 @@ async function readParagraphs(
   const total = paragraphs.length;
   for (let offset = 0; offset < total; offset += batchSize) {
     const chunk = paragraphs.slice(offset, offset + batchSize);
+    for (const paragraph of chunk) paragraph.load("text,style");
+    await context.sync();
+
     for (const paragraph of chunk) {
       safeLoad(
         () => {
           // 注意：Word.Paragraph 不暴露 keepWithNext/keepTogether（这两个属性只在
           // Word.ParagraphFormat 上，而 ParagraphFormat 只能从 Style 取得），因此这里不加载它们，
           // 分页属性一律走 OOXML 读取（见 ooxml.ts 的 readParagraphPropertiesFromXml）。
-          paragraph.load("text,style,outlineLevel,alignment,firstLineIndent,leftIndent,rightIndent,spaceBefore,spaceAfter,lineSpacing");
+          paragraph.load("outlineLevel,alignment,firstLineIndent,leftIndent,rightIndent,spaceBefore,spaceAfter,lineSpacing");
           paragraph.font.load("bold,italic,size,name,superscript,subscript");
         },
         warnings,
@@ -141,16 +146,10 @@ async function readParagraphs(
     try {
       await context.sync();
     } catch (error) {
-      // 整批失败时退化为逐段读取，避免一处不支持就丢掉整篇文档的索引。
-      warnings.push(`段落批次 ${offset}-${offset + chunk.length} 同步失败：${normalizeOfficeError(error).message}`);
+      warnings.push(`部分段落格式不可读：${normalizeOfficeError(error).message}`);
     }
     for (const paragraph of chunk) {
-      let text = "";
-      try {
-        text = paragraph.text ?? "";
-      } catch {
-        text = "";
-      }
+      const text = paragraph.text ?? "";
       let styleName = "";
       try {
         styleName = paragraph.style ?? "";
@@ -536,7 +535,7 @@ export async function readDocumentSnapshot(options: ReadSnapshotOptions): Promis
 
     const pageData = options.includePages === true ? await readPages(context, warnings) : [];
 
-    return { paragraphData, tableData, fieldData, bookmarkData, sectionData, styleData, pageData };
+    return { paragraphData, tableData, fieldData, bookmarkData, sectionData, styleData, pageData, totalParagraphs: allParagraphs.length };
   });
 
   const nodes: DocumentNode[] = [];
@@ -717,6 +716,7 @@ export async function readDocumentSnapshot(options: ReadSnapshotOptions): Promis
 
   return {
     snapshot,
+    paragraphCoverage: { total: raw.totalParagraphs, live: true },
     stats: {
       paragraphCount: raw.paragraphData.length,
       batches: Math.ceil(raw.paragraphData.length / batchSize),

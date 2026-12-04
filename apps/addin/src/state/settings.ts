@@ -25,6 +25,17 @@ export interface Settings {
    * 用户改了会以为生效，实际什么都没发生。
    */
   persistSnapshots: boolean;
+  /**
+   * 用户已确认外发到哪个地址（Provider 的 baseUrl）。
+   *
+   * 为什么必须记下来：数据外发授权是**对某个目的地**的同意，
+   * 不是一次性开关。服务地址一变，旧的同意就失效——
+   * 否则用户为 A 勾的同意会被自动应用到 B 上。
+   *
+   * 空字符串表示"从未确认过"：此时远程模型不会被调用，
+   * 界面会先要求用户确认目的地。
+   */
+  vendorConsentTarget: string;
 }
 
 /**
@@ -43,7 +54,33 @@ export const DEFAULT_SETTINGS: Settings = {
   locale: "zh-CN",
   runModeDefault: "ask",
   persistSnapshots: true,
+  // 默认空：从未确认过任何外发目的地。
+  vendorConsentTarget: "",
 };
+
+/**
+ * 外发授权是否仍然适用于这个地址。
+ *
+ * 归一化后比较：大小写、末尾斜杠、默认端口的写法差异不该让用户反复确认同一个地址。
+ */
+export function isConsentValidFor(settings: Settings, providerBaseUrl: string | null | undefined): boolean {
+  const confirmed = normalizeTarget(settings.vendorConsentTarget);
+  const actual = normalizeTarget(providerBaseUrl ?? "");
+  return confirmed !== null && confirmed === actual;
+}
+
+function normalizeTarget(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return null;
+  try {
+    const url = new URL(trimmed);
+    const path = url.pathname.replace(/\/+$/, "");
+    const port = url.port === "" ? "" : `:${url.port}`;
+    return `${url.protocol}//${url.hostname.toLowerCase()}${port}${path}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase();
+  }
+}
 
 /** 本地桥地址与 token 的存储键。token 由 tools 生成后写入 localStorage，可手工覆盖。 */
 export const STORAGE_KEYS = {
@@ -56,7 +93,7 @@ export const STORAGE_KEYS = {
   sidebarTab: "wa.ui.tab",
 } as const;
 
-export const DEFAULT_BRIDGE_URL = "http://127.0.0.1:5179";
+export const DEFAULT_BRIDGE_URL = "http://127.0.0.1:5181";
 
 /**
  * PDF Analyzer 默认地址。
@@ -98,6 +135,7 @@ export function validateSettings(input: unknown): { ok: true; value: Settings } 
     value.runModeDefault = raw.runModeDefault;
   }
   if (typeof raw.persistSnapshots === "boolean") value.persistSnapshots = raw.persistSnapshots;
+  if (typeof raw.vendorConsentTarget === "string") value.vendorConsentTarget = raw.vendorConsentTarget.trim();
 
   return errors.length > 0 ? { ok: false, errors } : { ok: true, value };
 }

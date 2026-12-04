@@ -17,10 +17,11 @@ import {
   Text,
   makeStyles,
 } from "@fluentui/react-components";
-import { t } from "../i18n/index.js";
+import { setLocale, t } from "../i18n/index.js";
 import { useAppStore } from "../state/store.js";
 import {
   DEFAULT_SETTINGS,
+  isConsentValidFor,
   loadBridgeToken,
   loadBridgeUrl,
   loadGatewayToken,
@@ -33,10 +34,10 @@ import {
   savePdfUrl,
   saveSettings,
   validateSettings,
-  type RunMode,
   type Settings,
 } from "../state/settings.js";
-import { GatewayClient } from "../gateway/client.js";
+import { GatewayClient, type GatewayProvider } from "../gateway/client.js";
+import { buildAuthHeaders, joinUrl } from "../bridge/http.js";
 import { BridgeClient } from "../bridge/client.js";
 import { PdfAnalyzerClient } from "../pdf/client.js";
 
@@ -57,13 +58,13 @@ const useStyles = makeStyles({
  * 安全约束（计划 9.1）：API Key 只进 sessionStorage，且本组件**绝不**把它写进
  * console/错误文案——错误提示只说"保存失败"，不回显密钥。
  */
-export function SettingsPanel(): React.ReactElement {
+export function SettingsPanel({ openGateway = false }: { openGateway?: boolean }): React.ReactElement {
   const styles = useStyles();
   const { state, dispatch } = useAppStore();
   const [draft, setDraft] = useState<Settings>(state.settings);
   const [bridgeUrl, setBridgeUrl] = useState("");
   const [bridgeToken, setBridgeToken] = useState("");
-  const [gatewayToken, setGatewayToken] = useState("");
+  const [gatewayToken, setGatewayToken] = useState(loadGatewayToken);
   const [message, setMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
   /** Gateway 真实可用性；null 表示正在检测。 */
   const [gatewayStatus, setGatewayStatus] = useState<boolean | null>(null);
@@ -88,7 +89,7 @@ export function SettingsPanel(): React.ReactElement {
    * 填错不会在保存时报错，只会在第一次对话时得到 ProviderNotFound——
    * 那时用户已经在等回答了。拉一次列表就能从源头消灭拼写错误。
    */
-  const [providers, setProviders] = useState<Array<{ id: string; label: string; model: string; baseUrl: string }> | null>(
+  const [providers, setProviders] = useState<GatewayProvider[] | null>(
     null,
   );
   /**
@@ -113,7 +114,7 @@ export function SettingsPanel(): React.ReactElement {
    * 他点了「保存并测试」，但还没填 Gateway Token——那条提示说的是
    * "展开下面的高级设置"，不替他展开就等于让他自己去找。
    */
-  const [openSections, setOpenSections] = useState<string[]>([]);
+  const [openSections, setOpenSections] = useState<string[]>(() => openGateway || !loadGatewayToken().trim() ? ["advanced"] : []);
   const [setupStatus, setSetupStatus] = useState<"idle" | "saving">("idle");
   const [setupMessage, setSetupMessage] = useState<{ kind: "success" | "error"; text: string } | null>(null);
 
@@ -144,6 +145,10 @@ export function SettingsPanel(): React.ReactElement {
 
   /** 读取 Gateway 已注册的模型。 */
   const probeProviders = useCallback(async () => {
+    if (!gatewayToken.trim()) {
+      setProviders(null);
+      return;
+    }
     const client = new GatewayClient({ baseUrl: draft.gatewayUrl, token: gatewayToken });
     setProviders(await client.listProviders());
   }, [draft.gatewayUrl, gatewayToken]);
@@ -151,9 +156,14 @@ export function SettingsPanel(): React.ReactElement {
   /** 读取 Gateway 侧的快照占用（只读）。 */
   const probeSnapshots = useCallback(async () => {
     setSnapshotStats(null);
+    if (!gatewayToken.trim()) {
+      setSnapshotStats({ error: t("settings.needGatewayToken") });
+      return;
+    }
     try {
-      const response = await fetch(`${draft.gatewayUrl.replace(/\/+$/, "")}/v1/snapshots/stats`, {
-        headers: { "x-wai-token": gatewayToken },
+      const response = await fetch(joinUrl(draft.gatewayUrl, "/v1/snapshots/stats"), {
+        headers: buildAuthHeaders({ baseUrl: draft.gatewayUrl, token: gatewayToken.trim() }),
+        signal: AbortSignal.timeout(5000),
       });
       if (!response.ok) {
         setSnapshotStats({ error: t("settings.snapshotHttp", { status: response.status }) });
@@ -249,6 +259,7 @@ export function SettingsPanel(): React.ReactElement {
       saveGatewayToken(tokens.gatewayToken);
       savePdfUrl(tokens.pdfUrl);
       savePdfToken(tokens.pdfToken);
+      setLocale(result.value.locale);
       dispatch({ type: "settings/set", settings: result.value });
       return true;
     },
@@ -275,7 +286,7 @@ export function SettingsPanel(): React.ReactElement {
         return;
       }
       const picked = providers?.find((item) => item.id === providerId);
-      if (!picked) return;
+      if (!picked?.enabled) return;
       setAddingNew(false);
       setProviderDraft({ id: picked.id, label: picked.label, baseUrl: picked.baseUrl, model: picked.model, apiKey: "" });
       const next: Settings = { ...draft, providerId: picked.id, model: picked.model };
@@ -386,8 +397,17 @@ export function SettingsPanel(): React.ReactElement {
     providers,
   ]);
 
+  /**
+   * 当前选中 Provider 的实际服务地址。
+   *
+   * 只对**远程** Provider 显示确认条：本地模型不涉及数据外发。
+   */
+  const selectedProvider = providers?.find((item) => item.id === draft.providerId) ?? null;
+  const consentTarget = selectedProvider && !selectedProvider.isLocal ? selectedProvider.baseUrl : null;
+  const consentConfirmed = consentTarget !== null && isConsentValidFor(draft, consentTarget);
+
   /** 选择器当前值：只有已注册且与设置一致时才回显，否则回到占位项。 */
-  const selectedProviderId = providers?.some((item) => item.id === draft.providerId) ? draft.providerId : "";
+  const selectedProviderId = providers?.some((item) => item.enabled && item.id === draft.providerId && item.model === draft.model) ? draft.providerId : "";
   const hasProviders = Boolean(providers && providers.length > 0);
 
   return (
@@ -416,7 +436,7 @@ export function SettingsPanel(): React.ReactElement {
         >
           <option value="">{t("settings.providerNotSelected")}</option>
           {(providers ?? []).map((item) => (
-            <option key={item.id} value={item.id}>
+            <option key={item.id} value={item.id} disabled={!item.enabled}>
               {item.label ? `${item.label} · ${item.model}` : `${item.id} · ${item.model}`}
             </option>
           ))}
@@ -559,18 +579,6 @@ export function SettingsPanel(): React.ReactElement {
                   value={String(draft.maxTokens)}
                   onChange={(_, data) => patch("maxTokens", Number(data.value) || DEFAULT_SETTINGS.maxTokens)}
                 />
-              </Field>
-
-              <Field label={t("settings.runMode")}>
-                <select
-                  value={draft.runModeDefault}
-                  onChange={(event) => patch("runModeDefault", event.target.value as RunMode)}
-                  className={styles.select}
-                >
-                  <option value="ask">{t("chat.mode.ask")}</option>
-                  <option value="edit">{t("chat.mode.edit")}</option>
-                  <option value="agent">{t("chat.mode.agent")}</option>
-                </select>
               </Field>
 
               <Field label={t("settings.language")}>

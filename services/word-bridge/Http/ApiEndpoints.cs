@@ -434,7 +434,31 @@ public static class ApiEndpoints
             return Error(StatusCodes.Status400BadRequest, BridgeErrorCodes.InvalidRequest, "documentId 必填");
         }
 
-        if (request.ParagraphFormat is null && request.TableRowFormat is null)
+        /*
+         * 别名冲突必须失败关闭。
+         *
+         * 侧栏发 paragraphs、契约文档写 paragraphFormat，两个都收是为了不把
+         * 「字段名对不上」变成用户眼里的「排版功能坏了」。但两个同时出现时，
+         * 任选一个都等于替调用方猜——直接拒绝，让它自己说清楚。
+         */
+        if (request.HasConflictingParagraphAliases)
+        {
+            return Error(
+                StatusCodes.Status400BadRequest,
+                BridgeErrorCodes.InvalidRequest,
+                "paragraphs 与 paragraphFormat 不能同时出现；请只使用 paragraphFormat");
+        }
+
+        if (request.HasConflictingTableRowAliases)
+        {
+            return Error(
+                StatusCodes.Status400BadRequest,
+                BridgeErrorCodes.InvalidRequest,
+                "tableRows 与 tableRowFormat 不能同时出现；请只使用 tableRowFormat");
+        }
+
+        var paragraphFormat = request.EffectiveParagraphFormat;
+        if (paragraphFormat is null && request.EffectiveTableRowFormat is null)
         {
             return Error(StatusCodes.Status400BadRequest, BridgeErrorCodes.InvalidRequest, "没有要修改的格式项");
         }
@@ -455,12 +479,100 @@ public static class ApiEndpoints
             return Results.Json(cachedResponse, BridgeJsonContext.Default.FormatResponse);
         }
 
+        /*
+         * 幂等登记必须**在写入之前**。
+         *
+         * 之前只在执行结束后 Remember：排队期间就超时的请求根本没进过表，
+         * 客户端超时后重试同一个 operationKey，服务端会当作全新请求再执行一遍——
+         * 而 COM 超时的语义恰恰是"可能已经执行"，重试是最危险的动作。
+         */
+        if (!operations.TryBegin(request.OperationKey))
+        {
+            audit.Record(new RequestAudit
+            {
+                Method = "POST",
+                Route = "/doc/format",
+                Status = 409,
+                DocumentId = request.DocumentId,
+                Command = "doc.format",
+                OperationKey = request.OperationKey,
+                ErrorCode = BridgeErrorCodes.WordBusy,
+                StaThreadId = host.StaThreadId,
+            });
+            return Error(
+                StatusCodes.Status409Conflict,
+                BridgeErrorCodes.WordBusy,
+                "同一个 operationKey 的请求正在执行中。上一次调用可能仍在 Word 里跑，请先核对文档状态，不要重试。");
+        }
+
+        /*
+         * 版本校验必须发生在写入**之前**。
+         *
+         * 预览（dryRun）与真正写入之间可能隔了几分钟，期间用户完全可能自己改过文档：
+         * 那时段落下标已经偏移，按预览时的下标写下去就是改错地方，
+         * 而读回校验看的是刚写进去的内容，所以还会"通过"。
+         *
+         * 核对失败时释放占位：这不是"可能已执行"，调用方可以放心重新预览。
+         */
+        if (!request.DryRun && !string.IsNullOrWhiteSpace(request.ExpectedFingerprint))
+        {
+            string? current;
+            try
+            {
+                current = await host.ExecuteAsync(
+                    request.DocumentId!,
+                    new FingerprintCommand(),
+                    TimeSpan.FromSeconds(10));
+            }
+            catch (DocumentNotFoundException ex)
+            {
+                operations.Abandon(request.OperationKey);
+                return DocumentNotFound(audit, host, "POST", "/doc/format", started, ex);
+            }
+            catch (StaTimeoutException)
+            {
+                /*
+                 * 连"读指纹"都超时，说明 Word 已经卡住。
+                 * 释放占位（这一步确实还没写），让调用方在 Word 恢复后重新预览。
+                 */
+                operations.Abandon(request.OperationKey);
+                return ComTimeout(context, audit, host, "POST", "/doc/format", started, request.DocumentId);
+            }
+
+            if (current is not null && !string.Equals(current, request.ExpectedFingerprint, StringComparison.Ordinal))
+            {
+                operations.Abandon(request.OperationKey);
+                audit.Record(new RequestAudit
+                {
+                    Method = "POST",
+                    Route = "/doc/format",
+                    Status = 409,
+                    DocumentId = request.DocumentId,
+                    Command = "doc.format",
+                    OperationKey = request.OperationKey,
+                    ErrorCode = BridgeErrorCodes.DocumentChanged,
+                    StaThreadId = host.StaThreadId,
+                });
+                return Error(
+                    StatusCodes.Status409Conflict,
+                    BridgeErrorCodes.DocumentChanged,
+                    "文档在预览之后发生了变化（指纹不一致）。段落下标可能已偏移，请重新预览再写入。");
+            }
+        }
+
         try
         {
             var command = new FormatCommand(request);
             // 写操作默认超时更长：Word 可能正在重排整篇文档
             var response = await host.ExecuteAsync(request.DocumentId!, command, TimeSpan.FromSeconds(20));
-            if (!request.DryRun)
+            // 写后指纹由命令自己读回（它在 STA 线程上已经拿到了 Document 对象）。
+            response = response with { ObservedFingerprint = command.ObservedFingerprint };
+            if (request.DryRun)
+            {
+                // 预览不写文档，也就不该占着幂等表：否则同一份预览重跑会被判成"正在执行"。
+                operations.Abandon(request.OperationKey);
+            }
+            else
             {
                 operations.Remember(request.OperationKey!, response);
             }
@@ -481,11 +593,21 @@ public static class ApiEndpoints
         }
         catch (DocumentNotFoundException ex)
         {
+            operations.Abandon(request.OperationKey);
             return DocumentNotFound(audit, host, "POST", "/doc/format", started, ex);
         }
         catch (StaTimeoutException)
         {
+            /*
+             * 超时**不释放占位**：COM 可能仍在执行，此时放行重试等于让它写第二次。
+             * 占位会在 TTL 后自然过期，调用方拿到 504 + requiresReconcile 后应先核对。
+             */
             return ComTimeout(context, audit, host, "POST", "/doc/format", started, request.DocumentId);
+        }
+        catch (Exception)
+        {
+            operations.Abandon(request.OperationKey);
+            throw;
         }
     }
 

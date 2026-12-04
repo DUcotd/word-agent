@@ -160,6 +160,54 @@ describe("delete_range：护栏", () => {
   });
 });
 
+describe("delete_range：参考文献保护", () => {
+  /*
+   * 策略检查只认顶层的 anchorId / anchorIds，而 delete_range 的目标在 range 里。
+   * 结果是：计划一旦获批，删除范围就可以包含已标记为受保护的段落——
+   * 用户最担心的「参考文献被删掉」正是这样发生的，而且不报任何错。
+   */
+  function bibliographyNodes(): DocumentNode[] {
+    const body = Array.from({ length: 8 }, (_, i) => node(i, { text: `正文第 ${i} 段` }));
+    const refs = [
+      node(8, { text: "参考文献" }),
+      node(9, { text: "[1] 张三. 论文题名. 期刊, 2020." }),
+      node(10, { text: "[2] 李四. 另一篇. 学报, 2021." }),
+    ];
+    return [...body, ...refs];
+  }
+
+  it("删除范围包含参考文献段落时整批拒绝（不允许「删一半再说」）", async () => {
+    const ctx = { ...ctxWith(bibliographyNodes()), writeAllowed: true };
+    const result = await executeTool("delete_range", { range: { startParagraph: 7, endParagraph: 9 } }, ctx as never);
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe("PolicyDenied");
+    expect(result.error?.message).toContain("参考文献");
+    // 必须指出具体是哪几段，否则用户无从判断。
+    expect(result.error?.message).toContain("p_8");
+  });
+
+  it("按锚点删除参考文献条目同样被拒绝", async () => {
+    const ctx = { ...ctxWith(bibliographyNodes()), writeAllowed: true };
+    const result = await executeTool("delete_range", { range: { anchorId: "p_9" } }, ctx as never);
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe("PolicyDenied");
+  });
+
+  it("纯正文范围不被误伤（保护不能变成「哪儿都不能删」）", async () => {
+    const ctx = { ...ctxWith(bibliographyNodes()), writeAllowed: true };
+    const result = await executeTool("delete_range", { range: { startParagraph: 1, endParagraph: 2 } }, ctx as never);
+    // 会走到真实 writer（缺 Office 环境），所以断言"不是被保护检查拦下的"
+    expect(result.error?.code).not.toBe("PolicyDenied");
+  });
+
+  it("索引缺失时不删除（保护未知就不写，fail-closed）", async () => {
+    const ctx = { ...ctxWith(bibliographyNodes()), index: null, writeAllowed: true };
+    const result = await executeTool("delete_range", { range: { startParagraph: 0 } }, ctx as never);
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe("CapabilityMissing");
+  });
+});
+
 describe("set_superscript：保护区域未知时不写入", () => {
   /*
    * 上标工具承诺"默认不修改参考文献区"，靠的是扫描全篇找参考文献段落。

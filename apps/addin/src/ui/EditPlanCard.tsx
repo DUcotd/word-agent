@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useMemo, useRef, useState } from "react";
 import {
   Badge,
   Button,
@@ -20,8 +20,11 @@ import { executePlan } from "../agent/planExecutor.js";
 import { undoDocument } from "../office/undo.js";
 import { loadBridgeToken, loadBridgeUrl, loadGatewayToken, loadPdfToken, loadPdfUrl } from "../state/settings.js";
 import { approvePlan } from "../agent/planBuilder.js";
+import { targetAnchorIdsOf } from "../agent/policyGate.js";
 import { appendOperation } from "../state/sessionStore.js";
 import type { ToolExecutionContext } from "../agent/toolExecutor.js";
+import { validateChatPlan, type DocumentTurn } from "../agent/documentChat.js";
+import type { SelectionTarget } from "../office/selectionTarget.js";
 
 const useStyles = makeStyles({
   /*
@@ -37,7 +40,7 @@ const useStyles = makeStyles({
   ops: { display: "flex", flexDirection: "column", gap: "4px", margin: 0, paddingLeft: "18px", fontSize: "12px" },
   actions: { display: "flex", gap: "6px", flexWrap: "wrap", flexShrink: 0, position: "sticky", bottom: 0, background: tokens.colorNeutralBackground1, paddingTop: "6px", zIndex: 1 },
   hint: { fontSize: "11px", opacity: 0.7 },
-  result: { marginTop: "4px" },
+  result: { marginTop: "4px", maxHeight: "18vh", flexShrink: 0, overflowY: "auto", overflowWrap: "anywhere" },
   verifyFailed: { marginTop: "6px", fontSize: "12px", color: tokens.colorPaletteRedForeground1, lineHeight: 1.6 },
   warnList: { marginTop: "6px", fontSize: "12px", color: tokens.colorPaletteDarkOrangeForeground1, lineHeight: 1.6 },
 });
@@ -53,6 +56,13 @@ const RISK_LABEL: Record<EditPlan["riskLevel"], "plan.risk.low" | "plan.risk.med
   medium: "plan.risk.medium",
   high: "plan.risk.high",
 };
+
+const EXECUTION_PLAN_STATUS = {
+  idle: "rolled_back",
+  running: "executing",
+  done: "verified",
+  failed: "failed",
+} as const;
 
 /** 操作参数摘要：只显示前 3 个键，避免卡片在 320px 宽度下被撑爆。 */
 export function summarizeArguments(args: Record<string, unknown>, maxKeys = 3): string {
@@ -91,6 +101,9 @@ export interface EditPlanCardProps {
   onAfterUndo?: () => void;
   /** 执行完成（文档已变）后回调：调用方据此重建快照与索引。 */
   onDocumentChanged?: () => void;
+  previewDocument?: DocumentTurn;
+  readDocument?: () => Promise<DocumentTurn>;
+  selection?: SelectionTarget | null;
 }
 
 /**
@@ -121,14 +134,20 @@ function aggregateVerification(
   };
 }
 export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
-  const { plan, scopeActive = false, scope = null, onAuthorizeTask, onRevokeTask, onDocumentChanged } = props;
+  const { plan, scopeActive = false, scope = null, onAuthorizeTask, onRevokeTask, onDocumentChanged, previewDocument, readDocument, selection } = props;
   const styles = useStyles();
   const { state, dispatch } = useAppStore();
   const approved = state.approvedPlanHash === plan.planHash;
   const approvable = (plan.status === "proposed" || plan.status === "draft") && !approved;
   const [executing, setExecuting] = useState(false);
+  const running = useRef(false);
   const [undoing, setUndoing] = useState(false);
   const execution = state.planExecution;
+  let displayedStatus = plan.status;
+  if (approved) {
+    displayedStatus = execution ? EXECUTION_PLAN_STATUS[execution.status] : "approved";
+    if (execution?.status === "failed" && execution.undoSteps === 0) displayedStatus = "unknown";
+  }
   /**
    * 撤销可用性由外部探测结果决定（WordApiDesktop 1.4）。
    * 这里接受 prop 而不是自己探测：探测需要碰 Word 对象模型，
@@ -149,21 +168,24 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
    * 立刻清掉会让"改了几处、能不能撤回"这些信息一闪而过。清空由用户点"拒绝"触发。
    */
   const runPlan = useCallback(
-    async (mode: "execute" | "dryRun") => {
-    if (executing) return;
+    async (mode: "execute" | "dryRun", confirmedOperationIds?: readonly string[]) => {
+    if (running.current || state.busy) return;
+    running.current = true;
     setExecuting(true);
     dispatch({ type: "plan/execution", patch: { status: "running" } });
     try {
       const authorized = approvePlan(plan);
       // 批准/试运行开始后，上一轮遗留的提示条不再占位置。
       dispatch({ type: "banner/set", banner: null });
-      dispatch({ type: "plan/approve", planHash: authorized.planHash });
+      if (mode === "execute") dispatch({ type: "plan/approve", planHash: authorized.planHash });
 
+      const gatewayToken = loadGatewayToken().trim();
       const ctx: ToolExecutionContext = {
-        sessionTracker: state.sessionTracker!,
+        sessionTracker: previewDocument?.tracker ?? state.sessionTracker!,
         host: state.host!,
         capabilities: state.capabilityMatrix,
-        index: state.documentIndex,
+        index: previewDocument?.index ?? state.documentIndex,
+        selection,
         writeAllowed: true,
         // 与 ChatPanel 保持一致：计划执行也可能调用依赖本地服务的工具。
         bridge: { baseUrl: loadBridgeUrl(), token: loadBridgeToken() },
@@ -171,19 +193,71 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
         // Agent 模式下把任务范围授权交给策略引擎，让它判定每一步是否越界。
         scope: scope ?? null,
         // 快照存在 Gateway 侧（它有文件系统）。执行前拍一份，失败时可回滚。
-        snapshot: { baseUrl: state.settings.gatewayUrl, token: loadGatewayToken() },
+        snapshot: gatewayToken ? { baseUrl: state.settings.gatewayUrl, token: gatewayToken } : null,
+        /*
+         * 计划生成时的文档指纹。
+         *
+         * 本地服务会在写入**之前**核对它：预览与写入之间用户改过文档时，
+         * 段落下标已经偏移，按旧下标写下去就是改错地方——
+         * 而读回校验看的是刚写进去的内容，所以还会"通过"。
+         */
+        expectedFingerprint: authorized.expectedCurrentVersion,
         // 隐私开关：用户在设置里关掉「持久化快照」时，这里必须真的不写盘。
         persistSnapshots: state.settings.persistSnapshots,
       };
 
       const startedAt = new Date().toISOString();
-      const result = await executePlan(authorized, ctx, { dryRun: mode === "dryRun" });
+      const result = await executePlan(authorized, ctx, {
+        dryRun: mode === "dryRun",
+        beforeWrite: readDocument ? async () => validateChatPlan(authorized, await readDocument(), selection ?? null) : undefined,
+        ...(confirmedOperationIds ? { confirmedOperationIds } : {}),
+      });
+
+      /*
+       * 高风险操作需要**单独确认**（PolicyEngine 对 delete_range 的判定）。
+       *
+       * 这一步必须在"写操作记录"之前返回：此时一个字节都没写，
+       * 记一条操作记录会让用户以为改过了。确认后带 confirmedOperationIds 重跑同一条路径，
+       * 走的是完全相同的校验与执行代码——不给"确认过的计划"开任何后门。
+       */
+      if (result.requiresConfirmation && result.requiresConfirmation.length > 0) {
+        const lines = result.requiresConfirmation.map((item) =>
+          t("plan.highRiskItem", { tool: item.tool, targets: item.targets.join("、") }),
+        );
+        const ok = window.confirm(t("plan.highRiskConfirm", { count: result.requiresConfirmation.length, items: lines.join("\n") }));
+        if (ok) {
+          running.current = false;
+          setExecuting(false);
+          dispatch({ type: "plan/execution", patch: { status: "running", message: t("plan.highRiskConfirmed") } });
+          await runPlan("execute", result.requiresConfirmation.map((item) => item.operationId));
+        } else {
+          dispatch({
+            type: "plan/execution",
+            patch: { status: "failed", message: t("plan.highRiskCancelled") },
+          });
+        }
+        return;
+      }
+      const counts = result.results.flatMap((item) => item.changeCounts ? [item.changeCounts] : []);
+      const changed = counts.reduce((total, item) => total + item.changed, 0);
+      const already = counts.reduce((total, item) => total + item.already, 0);
+
+      /*
+       * 「改了一部分」「写入状态未知」必须从**每一笔**结果里汇出来。
+       *
+       * 汇总层（mergeOutcomes）现在会把批量写入的明细带回来，
+       * 这里再把它落进操作记录与执行结果——否则失败消息一消失，
+       * 用户就再也无法知道文档里到底动过没有。
+       */
+      const partialWrite = result.results.some((item) => item.partial === true);
+      const writeUncertain = result.results.some((item) => item.writeUncertain === true);
+      const changedTargets = [...new Set(result.results.flatMap((item) => item.changedTargets ?? []))];
       dispatch({
         type: "plan/execution",
         patch: {
           status: result.ok ? "done" : "failed",
-          message: result.message,
-          appliedCount: result.applied,
+          message: result.ok && mode === "execute" && counts.length > 0 && changed === 0 ? t("plan.alreadyVerified") : result.message,
+          appliedCount: !result.ok && result.undoSteps === 0 ? undefined : result.applied,
           undoSteps: result.undoSteps,
           /*
            * 把逐条操作的「成功了但你需要知道」带进执行结果。
@@ -194,7 +268,11 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
            */
           warnings: result.results.flatMap((item) =>
             (item.warnings ?? []).map((warning) => `${item.tool}：${warning}`),
-          ),
+          )
+            .concat(result.ok && counts.length > 0 ? [t(mode === "dryRun" ? "plan.previewCounts" : "plan.changeCounts", { changed, already })] : [])
+            // 部分写入与状态未知是"失败了但你得去看看"，比成功提示更需要被看见。
+            .concat(!result.ok && partialWrite ? [t("log.partialWrite")] : [])
+            .concat(!result.ok && writeUncertain ? [t("log.writeUncertain")] : []),
           verificationFailures: result.results.flatMap((item) =>
             item.verification && !item.verification.passed
               ? item.verification.checks
@@ -215,7 +293,7 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
        * 那三件事都建立在"文档真的被改了"这个前提上。
        * 试运行一个字节都没写，做了反而会把状态搞乱。
        */
-      if (mode === "dryRun") return;
+      if (mode === "dryRun" || (result.ok && result.applied === 0)) return;
 
       /*
        * 写入操作记录。
@@ -239,10 +317,15 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
           // 撤销按"写入次数"退，不是按"操作数"。一个 format_text 带 12 个锚点
           // 是一个操作、十二次写入；按操作数退只会退掉最后一段。
           undoSteps: result.undoSteps ?? Math.max(1, result.applied),
-          undoAvailable: result.applied > 0,
+          undoAvailable: result.applied > 0 && result.undoSteps !== 0,
           // 失败时带上快照 ID：OperationLog 据此显示"恢复到执行前"。
           // 没有快照就不传——显示一个点了没用的按钮比不显示更糟。
           ...(result.snapshotId ? { snapshotId: result.snapshotId } : {}),
+          // 撤销与恢复都必须知道"这是在哪个文档、哪个版本上发生的"。
+          documentId: ctx.sessionTracker.current.officeDocumentId,
+          documentVersion: ctx.sessionTracker.current.observedVersion,
+          // 快照属于**执行时的这份文档**：恢复前必须核对，否则会用 A 的正文覆盖 B。
+          ...(result.snapshotId ? { snapshotDocumentId: ctx.sessionTracker.current.officeDocumentId } : {}),
           /*
            * 校验结论与 warnings 也要进操作记录。
            *
@@ -253,6 +336,9 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
           ...(result.results.some((item) => (item.warnings ?? []).length > 0)
             ? { warnings: result.results.flatMap((item) => (item.warnings ?? []).map((w) => `${item.tool}: ${w}`)) }
             : {}),
+          ...(partialWrite ? { partialWrite: true } : {}),
+          ...(writeUncertain ? { writeUncertain: true } : {}),
+          ...(changedTargets.length > 0 ? { changedTargets } : {}),
         },
       });
 
@@ -276,19 +362,25 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
             operationCount: Math.max(1, result.applied),
             ...(result.undoSteps !== undefined ? { undoSteps: result.undoSteps } : {}),
             ...(result.snapshotId ? { snapshotId: result.snapshotId } : {}),
+            ...(result.snapshotId ? { snapshotDocumentId: ctx.sessionTracker.current.officeDocumentId } : {}),
+            documentId: ctx.sessionTracker.current.officeDocumentId,
+            documentVersion: ctx.sessionTracker.current.observedVersion,
             ...(result.results.some((item) => (item.warnings ?? []).length > 0)
               ? { warnings: result.results.flatMap((item) => (item.warnings ?? []).map((w) => `${item.tool}: ${w}`)) }
               : {}),
             ...(aggregateVerification(result.results)
               ? { verificationPassed: aggregateVerification(result.results)!.passed }
               : {}),
+            ...(partialWrite ? { partialWrite: true } : {}),
+            ...(writeUncertain ? { writeUncertain: true } : {}),
+            ...(changedTargets.length > 0 ? { changedTargets } : {}),
           },
         }).catch(() => undefined);
       }
 
       // 执行后刷新会话版本，让"自身修改"被正确吸收，而不是被当成外部改动。
-      state.sessionTracker?.commitOwnChange();
-      dispatch({ type: "session/set", session: state.sessionTracker!.current });
+      if (result.ok) ctx.sessionTracker.commitOwnChange();
+      dispatch({ type: "session/set", session: ctx.sessionTracker.current });
 
       /*
        * 文档已变 → 索引必须重建。
@@ -305,10 +397,11 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
         patch: { status: "failed", message: (error as Error).message },
       });
     } finally {
+      running.current = false;
       setExecuting(false);
     }
     },
-    [dispatch, executing, onDocumentChanged, plan, scope, state.capabilityMatrix, state.documentIndex, state.host, state.sessionTracker, state.settings.persistSnapshots],
+    [dispatch, onDocumentChanged, plan, previewDocument, readDocument, selection, scope, state.busy, state.capabilityMatrix, state.documentIndex, state.host, state.sessionTracker, state.settings],
   );
 
   /**
@@ -361,17 +454,26 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
   const protectedText = useMemo(() => {
     if (!plan.protectedRegionsKnown) return t("plan.protectedUnknown");
     if (plan.protectedRegions.length === 0) return t("common.none");
-    return plan.protectedRegions.map((r) => r.type).join("、");
+    return [...new Set(plan.protectedRegions.map((r) => r.type === "references" ? t("plan.references") : r.type))].join("、");
   }, [plan.protectedRegions, plan.protectedRegionsKnown]);
 
   const beforeAfter = useMemo(
     () =>
       buildPlanDiff(
         plan.operations.map((op) => ({ tool: op.tool, arguments: op.arguments as Record<string, unknown> })),
-        state.documentIndex,
+        previewDocument?.index ?? state.documentIndex,
+        selection?.text,
       ),
-    [plan.operations, state.documentIndex],
+    [plan.operations, previewDocument, selection, state.documentIndex],
   );
+  const targets = useMemo(() => {
+    if (!previewDocument || selection) return [];
+    const ids = new Set(plan.operations.flatMap((operation) => targetAnchorIdsOf(operation.arguments)));
+    return [...ids].flatMap((id) => {
+      const node = previewDocument.index.getNode(id);
+      return node?.text.trim() ? [{ id, text: node.text.trim() }] : [];
+    });
+  }, [plan.operations, previewDocument, selection]);
 
   return (
     <Card className={styles.card} appearance="outline">
@@ -383,7 +485,7 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
           {t("plan.risk")}: {t(RISK_LABEL[plan.riskLevel])}
         </Badge>
         {/* 协议里是英文枚举（proposed / rolled_back…），用户看的是中文。 */}
-        <Badge appearance="outline">{t(`planStatus.${plan.status}` as never)}</Badge>
+        <Badge appearance="outline">{t(`planStatus.${displayedStatus}`)}</Badge>
         <Button
           size="small"
           appearance="transparent"
@@ -423,6 +525,17 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
         <span className={styles.label}>{t("plan.impact")}</span>
         <span className={styles.value}>{describeImpact(plan.operations)}</span>
       </div>
+      {targets.length > 0 && (
+        <details>
+          <summary>{t("plan.targetParagraphs", { n: targets.length })}</summary>
+          <ul className={styles.ops}>
+            {targets.slice(0, 8).map(({ id, text }) => (
+              <li key={id}>{text.length > 100 ? `${text.slice(0, 100)}…` : text}</li>
+            ))}
+          </ul>
+          {targets.length > 8 && <div className={styles.hint}>{t("plan.targetSample", { shown: 8 })}</div>}
+        </details>
+      )}
 
       {beforeAfter && (
         <>
@@ -437,7 +550,7 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
         <Button
           size="small"
           appearance="primary"
-          disabled={!approvable || executing}
+          disabled={!approvable || executing || state.busy}
           onClick={() => void runPlan("execute")}
         >
           {executing ? t("plan.executing") : t("plan.approve")}
@@ -449,13 +562,13 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
         <Button
           size="small"
           appearance="secondary"
-          disabled={!approvable || executing}
+          disabled={!approvable || executing || state.busy}
           title={t("plan.dryRunHint")}
           onClick={() => void runPlan("dryRun")}
         >
           {t("plan.dryRun")}
         </Button>
-        <Button size="small" appearance="secondary" onClick={() => dispatch({ type: "plan/clear" })}>
+        <Button size="small" appearance="secondary" disabled={executing || state.busy} onClick={() => dispatch({ type: "plan/clear" })}>
           {t("plan.reject")}
         </Button>
         {/*
@@ -481,7 +594,7 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
         用户改完之后最后悔的时刻就是"刚点完批准"——把撤销放在结果旁边，
         比让用户去下面的操作记录里找要少两步。
       */}
-      {execution?.status === "done" && undoAvailable && (
+      {execution?.status === "done" && (execution.undoSteps ?? 0) > 0 && undoAvailable && (
         <Button size="small" appearance="subtle" onClick={() => void undoLastPlan()}>
           {t("plan.undoRun")}
         </Button>

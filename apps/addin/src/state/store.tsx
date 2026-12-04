@@ -22,6 +22,7 @@ import type { RunMode, Settings } from "./settings.js";
 import { DEFAULT_SETTINGS } from "./settings.js";
 import type { DocumentSessionTracker } from "../office/session.js";
 import type { NodeLookup } from "@word-agent/tools";
+import type { DocumentSource } from "../agent/documentChat.js";
 
 /** 聊天消息（含流式状态与错误）。 */
 export interface ChatEntry {
@@ -31,6 +32,7 @@ export interface ChatEntry {
   /** 正在流式输出。 */
   streaming?: boolean;
   error?: { code: string; message: string };
+  sources?: DocumentSource[];
   createdAt: string;
   /**
    * 这次提问的标识。同一轮里被工具调用切开的多个气泡共享它。
@@ -114,6 +116,42 @@ export interface OperationLogEntry {
    * Word 撤销栈在关掉 Word 后就会清空，而快照不会，这是最后一道兜底。
    */
   snapshotId?: string | null;
+  /**
+   * 这次执行发生在哪份文档上、当时的文档版本。
+   *
+   * 撤销走的是 **Word 的撤销栈**，而撤销栈是"当前文档"的。
+   * 在文档 B 里点开文档 A 的历史记录、按 A 的步数回退 B 的撤销栈，
+   * 退掉的就是用户自己在 B 里的编辑——而界面上写的是"已撤销 N 步"。
+   */
+  documentId?: string | null;
+  documentVersion?: string | null;
+  /**
+   * 这份快照属于哪份文档。
+   *
+   * 历史会话里存的是**当时**那份文档的快照。没有这个字段，
+   * "恢复到执行前"就只能盲信当前文档是同一份——而它经常不是。
+   */
+  snapshotDocumentId?: string | null;
+  /**
+   * 这次执行**改了一部分**就失败了。
+   *
+   * 为什么必须单独记：失败消息只在执行那一刻可见，而"文档里到底动过没有"
+   * 是用户事后最需要知道的。把部分写入当成"什么都没发生"，
+   * 用户会认为不需要检查文档——而实际上有几段已经被改了。
+   */
+  partialWrite?: boolean;
+  /**
+   * 有写入结果**未知**（写进去了但没有通过读回校验，或写入中途抛错）。
+   *
+   * 这类情况不能自动回滚（撤销会把不确定变成确定），只能提示用户核对。
+   */
+  writeUncertain?: boolean;
+  /**
+   * 这次执行实际改动了哪些段落（按工具聚合）。
+   *
+   * 只存锚点，不存正文——隐私约束不变，但"改了哪几段"足够用户事后核对。
+   */
+  changedTargets?: string[];
 }
 
 export interface AppState {
@@ -194,7 +232,8 @@ export type AppAction =
   | { type: "snapshot/set"; snapshot: DocumentSnapshot; warnings: string[] }
   | { type: "chat/add"; entry: ChatEntry }
   | { type: "chat/append"; id: string; text: string }
-  | { type: "chat/finish"; id: string; error?: { code: string; message: string } }
+  | { type: "chat/stream"; id: string; content: string }
+  | { type: "chat/finish"; id: string; content?: string; sources?: DocumentSource[]; error?: { code: string; message: string } }
   | { type: "chat/reset" }
   | { type: "chat/remove"; id: string }
   | { type: "chat/load"; entries: ChatEntry[] }
@@ -302,10 +341,18 @@ export function appReducer(state: AppState, action: AppAction): AppState {
         ...state,
         chat: state.chat.map((entry) =>
           entry.id === action.id
-            ? { ...entry, streaming: false, error: action.error ?? entry.error }
+            ? {
+                ...entry,
+                streaming: false,
+                content: action.content ?? entry.content,
+                sources: action.sources ?? entry.sources,
+                error: action.error ?? entry.error,
+              }
             : entry,
         ),
       };
+    case "chat/stream":
+      return { ...state, chat: state.chat.map((entry) => entry.id === action.id ? { ...entry, content: action.content } : entry) };
     case "chat/reset":
       return { ...state, chat: [] };
     case "chat/remove":

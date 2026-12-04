@@ -223,7 +223,7 @@ export class OpenAiCompatibleClient {
       }
 
       const pendingCalls = new Map<number, { id: string; name: string; arguments: string }>();
-      let finishReason = "stop";
+      let finishReason: string | undefined;
       let sawDone = false;
 
       const source = Readable.fromWeb(response.body as unknown as Parameters<typeof Readable.fromWeb>[0]);
@@ -282,6 +282,12 @@ export class OpenAiCompatibleClient {
         if (idleTimer) clearTimeout(idleTimer);
       }
 
+      if (!sawDone && !finishReason) {
+        throw new GatewayError("UpstreamInvalidResponse", "模型在发出完整回复前断开。", {
+          retryable: true,
+          detail: { providerId: provider.id },
+        });
+      }
       for (const [index, call] of [...pendingCalls.entries()].sort((a, b) => a[0] - b[0])) {
         yield {
           kind: "tool-call",
@@ -292,8 +298,8 @@ export class OpenAiCompatibleClient {
           },
         };
       }
-      if (pendingCalls.size > 0 && finishReason === "stop") finishReason = "tool_calls";
-      yield { kind: "finish", reason: sawDone || finishReason ? finishReason : "stop" };
+      const reason = finishReason ?? "stop";
+      yield { kind: "finish", reason: pendingCalls.size > 0 && reason === "stop" ? "tool_calls" : reason };
     } finally {
       if (idleTimer) clearTimeout(idleTimer);
       signal.removeEventListener("abort", onAbort);

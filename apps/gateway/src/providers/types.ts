@@ -30,6 +30,13 @@ export interface ProviderRecord {
 /** 对外的 Provider 视图：附加 hasSecret，但绝不返回密钥本身。 */
 export interface ProviderView extends ProviderRecord {
   hasSecret: boolean;
+  /**
+   * 本次更新清除了原有密钥（因为服务地址变了）。
+   *
+   * 界面必须据此提示用户"请为新地址重新填写密钥"——
+   * 静默清掉会让下一次对话以 SecretMissing 失败，而用户不知道发生了什么。
+   */
+  keyRevoked?: boolean;
 }
 
 const capabilityOverrideSchema = z

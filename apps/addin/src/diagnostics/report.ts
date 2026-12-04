@@ -11,6 +11,7 @@ import type { RequirementSetResults } from "../office/capabilities.js";
 import { DEFAULT_COLLECTOR_URL, postCollectorLog, postCollectorReport } from "./collector.js";
 
 export const REPORT_SCHEMA_VERSION = "1.0" as const;
+export const OFFICE_CONNECTION_PROBE_ID = "Office.hostConnection";
 
 export interface ReportTestDocument {
   fileName: string;
@@ -156,9 +157,13 @@ export function deriveVerdict(input: {
   const degradations: string[] = [];
   const pendingVerification: string[] = [];
 
-  const byId = new Map(input.capabilities.map((c) => [c.id as string, c]));
+  const officeBlocker = input.probes.find((probe) =>
+    probe.id === OFFICE_CONNECTION_PROBE_ID && probe.status === "unavailable",
+  );
+  if (officeBlocker) blockers.push(officeBlocker.detail);
 
-  for (const required of REQUIRED_CAPABILITIES) {
+  const byId = new Map(input.capabilities.map((c) => [c.id as string, c]));
+  for (const required of officeBlocker ? [] : REQUIRED_CAPABILITIES) {
     const record = byId.get(required.id);
     if (!record) {
       pendingVerification.push(`${required.label}：未探测（无记录）`);
@@ -175,7 +180,7 @@ export function deriveVerdict(input: {
   }
 
   // 文件导出：两种都必须有明确结论（成功或带错误码的失败）。
-  for (const kind of ["pdf", "compressed"] as const) {
+  for (const kind of officeBlocker ? [] : (["pdf", "compressed"] as const)) {
     const result = input.fileExports.find((e) => e.kind === kind);
     if (!result) {
       pendingVerification.push(`${kind} 导出：未执行`);
@@ -205,7 +210,7 @@ export function deriveVerdict(input: {
    * 只有 available 才不记。
    */
   for (const probe of input.probes) {
-    if (probe.status === "available") continue;
+    if (probe.status === "available" || probe === officeBlocker) continue;
     const reason = probe.errorCode ?? probe.detail ?? "未提供原因";
     const label = PROBE_STATUS_LABEL[probe.status] ?? probe.status;
     pendingVerification.push(`${probe.name}：${label}（${reason}）`);
@@ -221,7 +226,7 @@ export function deriveVerdict(input: {
    * - 没跑（用户没勾选确认）→ pending（不能算通过，也不能算失败）。
    */
   const modifications = input.modificationTests ?? [];
-  if (modifications.length === 0) {
+  if (modifications.length === 0 && !officeBlocker) {
     pendingVerification.push("修改类测试：未执行（需要用户在诊断页勾选确认后才会在独立文档上运行）");
   } else {
     for (const test of modifications) {

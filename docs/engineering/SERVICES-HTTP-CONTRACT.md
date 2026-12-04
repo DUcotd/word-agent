@@ -61,11 +61,32 @@
 
 ```json
 { "documentId": "d_1a2b", "operationKey": "op_uuid", "dryRun": false,
+  "expectedFingerprint": "sha256:...",
   "paragraphFormat": [{ "paragraphIndex": 12, "pageBreakBefore": true, "keepWithNext": true }],
   "tableRowFormat": [{ "tableIndex": 0, "rowIndex": 2, "allowBreakAcrossPages": false }] }
 ```
 
-响应：`{ "ok": true, "applied": 3, "changedNodes": ["p_12","t0r2"] }`
+响应：`{ "ok": true, "applied": 3, "rejectedCount": 0, "changedNodes": ["p_12","t0r2"], "observedFingerprint": "sha256:..." }`
+
+**字段别名**：`paragraphs` / `tableRows` 是历史写法，服务端仍接受（避免"字段名对不上"
+变成用户眼里的"排版功能坏了"），但**两个别名同时出现时直接 400**——不替调用方猜用哪一份。
+新代码一律用 `paragraphFormat` / `tableRowFormat`。
+
+**ok 与 rejected 的语义**（调用方必须两个都看）：
+
+| 场景 | ok | applied | rejected |
+|---|---|---|---|
+| 全部生效 | true | N | 空 |
+| 文档只读 | false | 0 | `[{ "target": "document", ... }]` |
+| 部分生效 | **false** | **>0** | 非空 |
+
+"部分生效"是最危险的一种：它看起来成功了一半。只看 `applied` 会把它当成成功。
+
+**版本校验**：带 `expectedFingerprint` 时，服务端在写入**之前**核对文档指纹；
+不一致返回 409 `DocumentChanged`，调用方必须重新预览，不能直接重试。
+
+**幂等登记在执行之前**：同一个 `operationKey` 在结果落盘前再次进入返回 409 `WordBusy`。
+超时（`ComTimeout`）**不释放**登记——COM 可能仍在执行，放行重试等于让它写第二次。
 
 ### POST /doc/export-pdf
 

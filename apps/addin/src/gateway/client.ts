@@ -27,6 +27,20 @@ export interface GatewayHealth {
   providers: number;
 }
 
+export interface GatewayProvider {
+  id: string;
+  label: string;
+  model: string;
+  baseUrl: string;
+  enabled: boolean;
+  isLocal: boolean;
+  hasSecret?: boolean;
+}
+
+type ProviderList =
+  | { status: "ok"; providers: GatewayProvider[] }
+  | { status: "unauthorized" | "unreachable" };
+
 /** 侧栏里"填写模型服务"表单提交的内容。 */
 export interface ProviderSetupInput {
   id: string;
@@ -108,34 +122,6 @@ export class GatewayClient {
   }
 
   /**
-   * 鉴权探针：打一个**需要 token** 的接口。
-   *
-   * 为什么需要单独一个：`/health` 是不鉴权的，所以"Gateway 连得上"
-   * 完全不代表"token 是对的"。第一次使用的人会看到检查清单全绿，
-   * 然后一开口就是 401——而 401 的原因（还没填 token）他根本猜不到。
-   *
-   * 返回三态而不是 boolean：区分"连不上"和"连上了但没权限"，
-   * 这两种情况的处置方式完全不同。
-   */
-  async probeAuth(timeoutMs = 3000): Promise<"ok" | "unauthorized" | "unreachable"> {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    try {
-      const response = await fetch(joinUrl(this.options.baseUrl, "/v1/providers"), {
-        method: "GET",
-        headers: buildAuthHeaders(this.auth),
-        signal: controller.signal,
-      });
-      if (response.status === 401 || response.status === 403) return "unauthorized";
-      return response.ok ? "ok" : "unreachable";
-    } catch {
-      return "unreachable";
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /**
    * 列出 Gateway 已注册的模型。
    *
    * 为什么需要：任务窗格里的 Provider ID 与模型名是**手工填**的字符串，
@@ -146,28 +132,39 @@ export class GatewayClient {
    */
   async listProviders(
     timeoutMs = 5000,
-  ): Promise<Array<{ id: string; label: string; model: string; baseUrl: string }> | null> {
+  ): Promise<GatewayProvider[] | null> {
+    const result = await this.checkProviders(timeoutMs);
+    return result.status === "ok" ? result.providers : null;
+  }
+
+  async checkProviders(timeoutMs = 5000, signal?: AbortSignal): Promise<ProviderList> {
     try {
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetch(joinUrl(this.options.baseUrl, "/v1/providers"), {
         method: "GET",
         headers: buildAuthHeaders(this.auth),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
-      if (!response.ok) return null;
+      if (response.status === 401) return { status: "unauthorized" };
+      if (!response.ok) return { status: "unreachable" };
       const body = (await response.json()) as {
-        providers?: Array<{ id?: unknown; label?: unknown; model?: unknown; baseUrl?: unknown }>;
+        providers?: Array<Partial<GatewayProvider>>;
       };
-      return (body.providers ?? [])
+      if (!Array.isArray(body.providers)) return { status: "unreachable" };
+      const providers = body.providers
         .map((item) => ({
           id: typeof item.id === "string" ? item.id : "",
           label: typeof item.label === "string" ? item.label : "",
           model: typeof item.model === "string" ? item.model : "",
-          // baseUrl 用来给"模型服务"表单预填——让用户改一个字段，而不是重打整份配置。
           baseUrl: typeof item.baseUrl === "string" ? item.baseUrl : "",
+          enabled: item.enabled !== false,
+          isLocal: item.isLocal === true,
+          ...(typeof item.hasSecret === "boolean" ? { hasSecret: item.hasSecret } : {}),
         }))
         .filter((item) => item.id.length > 0);
+      return { status: "ok", providers };
     } catch {
-      return null;
+      return { status: "unreachable" };
     }
   }
 
@@ -266,11 +263,11 @@ export class GatewayClient {
   }
 
   /** 健康检查；失败返回 null 而不是抛错，UI 用它显示"Gateway 未启动"。 */
-  async health(timeoutMs = 3000): Promise<GatewayHealth | null> {
+  async health(timeoutMs = 3000, signal?: AbortSignal): Promise<GatewayHealth | null> {
     try {
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await fetch(joinUrl(this.options.baseUrl, "/health"), {
-        headers: buildAuthHeaders(this.auth),
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       });
       if (!response.ok) return null;
       return (await response.json()) as GatewayHealth;
@@ -310,15 +307,19 @@ export class GatewayClient {
     }
 
     if (!response.ok || !response.body) {
-      let message = `Gateway 返回 HTTP ${response.status}`;
+      let failure = { code: `Http${response.status}`, message: `Gateway 返回 HTTP ${response.status}`, retryable: response.status >= 500 };
       try {
-        const text = await response.text();
-        const parsed = JSON.parse(text) as { message?: string; code?: string };
-        if (parsed.message) message = parsed.message;
+        const body = (await response.json()) as { error?: Partial<typeof failure> } & Partial<typeof failure>;
+        const error = body.error ?? body;
+        failure = {
+          code: typeof error.code === "string" ? error.code : failure.code,
+          message: typeof error.message === "string" ? error.message : failure.message,
+          retryable: typeof error.retryable === "boolean" ? error.retryable : failure.retryable,
+        };
       } catch {
         // 响应体不是 JSON 时保留状态码文案。
       }
-      yield { type: "error", requestId: request.requestId, code: `Http${response.status}`, message, retryable: response.status >= 500 };
+      yield { type: "error", requestId: request.requestId, ...failure };
       return { requestId: request.requestId, finishReason: "error", receivedEvents: 1 };
     }
 
@@ -326,7 +327,7 @@ export class GatewayClient {
     const decoder = new TextDecoder();
     const parser = new SseParser();
     let receivedEvents = 0;
-    let finishReason = "complete";
+    let finishReason: string | null = null;
 
     try {
       for (;;) {
@@ -345,7 +346,7 @@ export class GatewayClient {
           yield event;
           if (event.type === "done" || event.type === "error") {
             if (event.type === "error") finishReason = "error";
-            return { requestId: request.requestId, finishReason, receivedEvents };
+            return { requestId: request.requestId, finishReason: event.type === "done" ? event.finishReason : "error", receivedEvents };
           }
         }
       }
@@ -354,7 +355,9 @@ export class GatewayClient {
         if (!event) continue;
         receivedEvents += 1;
         if (event.type === "done") finishReason = event.finishReason;
+        if (event.type === "error") finishReason = "error";
         yield event;
+        if (event.type === "done" || event.type === "error") break;
       }
     } catch (error) {
       if (signal.aborted) {
@@ -376,12 +379,16 @@ export class GatewayClient {
         // 已经结束的流 cancel 会抛错，忽略。
       }
       if (signal.aborted) {
-        await this.cancel(request.requestId).catch(() => undefined);
+        void this.cancel(request.requestId).catch(() => undefined);
       }
     }
 
+    if (signal.aborted && finishReason === null) finishReason = "cancelled";
     if (finishReason === "cancelled") {
       yield { type: "done", requestId: request.requestId, finishReason: "cancelled" };
+    } else if (finishReason === null) {
+      finishReason = "error";
+      yield { type: "error", requestId: request.requestId, code: "IncompleteStream", message: "模型回复中途断开，请重试。", retryable: true };
     }
     return { requestId: request.requestId, finishReason, receivedEvents };
   }

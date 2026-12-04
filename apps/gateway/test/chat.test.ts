@@ -205,6 +205,50 @@ describe("POST /v1/chat SSE", () => {
     }
   });
 
+  it("外发授权必须与目的地绑定（地址不一致即拒绝）", async () => {
+    /*
+     * 只检查一个布尔值时，用户为服务商 A 勾的「同意外发」会一直有效：
+     * 之后把地址改成 B，那份同意仍然被当作覆盖了 B——
+     * 而用户从未确认过要把文档发给 B。
+     */
+    const upstream = fakeUpstream(() => sseResponse(['data: {"choices":[{"delta":{"content":"x"}}]}\n\n', "data: [DONE]\n\n"]));
+    const gw = await makeGateway({ upstream });
+    try {
+      await setupProvider(gw);
+      const response = await gw.app.inject({
+        method: "POST",
+        url: "/v1/chat",
+        headers: authed(gw.token),
+        payload: { ...chatBody, vendorConsent: true, vendorConsentTarget: "https://somewhere-else.example/v1" },
+      });
+      expect(response.statusCode).toBe(403);
+      expect((response.json() as { error: { code: string } }).error.code).toBe("VendorConsentRequired");
+      // 拒绝理由必须说清「授权的是哪个地址、当前是哪个」，否则用户无从判断。
+      const message = (response.json() as { error: { message: string } }).error.message;
+      expect(message).toContain("somewhere-else.example");
+      expect(message).toContain("fake.local");
+    } finally {
+      await gw.close();
+    }
+  });
+
+  it("授权目标与 Provider 地址一致时放行（大小写与末尾斜杠不影响判定）", async () => {
+    const upstream = fakeUpstream(() => sseResponse(['data: {"choices":[{"delta":{"content":"ok"}}]}\n\n', "data: [DONE]\n\n"]));
+    const gw = await makeGateway({ upstream });
+    try {
+      await setupProvider(gw);
+      const response = await gw.app.inject({
+        method: "POST",
+        url: "/v1/chat",
+        headers: authed(gw.token),
+        payload: { ...chatBody, vendorConsent: true, vendorConsentTarget: "https://FAKE.local/v1/" },
+      });
+      expect(response.statusCode).toBe(200);
+    } finally {
+      await gw.close();
+    }
+  });
+
   it("本地 Provider 无需 vendorConsent", async () => {
     const upstream = fakeUpstream(() => sseResponse(["data: [DONE]\n\n"]));
     const gw = await makeGateway({ upstream });

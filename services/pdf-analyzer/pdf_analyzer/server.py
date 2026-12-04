@@ -36,6 +36,14 @@ from .security import (
 
 LOGGER = logging.getLogger("wordagent.pdf_analyzer")
 
+#: 上传临时文件的存活上限。正常情况下 analyze 结束就会删掉；
+#: 这个上限只兜底"进程崩溃/被杀"留下的残骸。
+UPLOAD_MAX_AGE_SECONDS = 3600
+
+#: 上传文件的固定前缀与后缀，清理时只碰这个形状的文件。
+UPLOAD_PREFIX = "upload_"
+UPLOAD_SUFFIX = ".pdf"
+
 #: 请求体上限（base64 PDF 可能较大，给 96MB）。
 MAX_BODY_BYTES = 96 * 1024 * 1024
 
@@ -81,12 +89,17 @@ class PdfAnalyzerService:
         }
 
     def analyze(self, payload: dict[str, Any]) -> dict[str, Any]:
-        path = self._resolve_input(payload)
+        path, uploaded = self._resolve_input(payload)
         options = payload.get("options") if isinstance(payload.get("options"), dict) else {}
         try:
             return analyze_pdf(path, options)
         except PdfError as exc:
             raise PdfUnreadable(str(exc)) from exc
+        finally:
+            # 上传的 PDF 是**文档正文的明文副本**，分析完必须立刻删掉。
+            # 之前它一直留在 tmp/ 里，等于在用户机器上留下了一份不受管、不过期的文档副本。
+            if uploaded:
+                _remove_quietly(Path(path))
 
     def diff(self, payload: dict[str, Any]) -> dict[str, Any]:
         before_raw = payload.get("beforePath")
@@ -101,14 +114,18 @@ class PdfAnalyzerService:
         except PdfError as exc:
             raise PdfUnreadable(str(exc)) from exc
 
-    def _resolve_input(self, payload: dict[str, Any]) -> str:
-        """支持 path 与 base64 两种输入；base64 落到服务自己的临时目录。"""
+    def _resolve_input(self, payload: dict[str, Any]) -> tuple[str, bool]:
+        """支持 path 与 base64 两种输入。
+
+        返回 (路径, 是否本次上传产生的临时文件)。第二个值决定调用方要不要删它——
+        调用方传来的 path 属于**别人的文件**，删了就是破坏用户数据。
+        """
         raw_path = payload.get("path")
         raw_b64 = payload.get("base64")
         if raw_path and raw_b64:
             raise InvalidRequest("path 与 base64 只能二选一")
         if raw_path:
-            return str(resolve_pdf_path(raw_path, self.extra_roots))
+            return str(resolve_pdf_path(raw_path, self.extra_roots)), False
         if not raw_b64:
             raise InvalidRequest("必须提供 path 或 base64")
         if not isinstance(raw_b64, str):
@@ -125,7 +142,7 @@ class PdfAnalyzerService:
         target = export_dir() / f"upload_{uuid.uuid4().hex}.pdf"
         with self.lock:
             target.write_bytes(blob)
-        return str(target)
+        return str(target), True
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -170,6 +187,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, self.service.health())
                 return
             self.service.authenticate(self.headers)
+            # 顺手清扫超龄上传：崩溃/被杀留下的明文副本不该等到"下次再说"。
+            sweep_stale_uploads()
             if route == "/analyze":
                 if method != "POST":
                     raise InvalidRequest("只接受 POST")
@@ -256,6 +275,46 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: D401
         """压制默认 stderr 访问日志：本服务用结构化 JSON 日志。"""
         return
+
+
+def _remove_quietly(path: Path) -> None:
+    """删除文件；不存在或删不掉都不抛（清理失败不该让请求失败）。"""
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return
+    except OSError as exc:  # 权限/占用：记一条日志，下一次扫描还会再试
+        LOGGER.warning("upload cleanup failed: %s (%s)", type(exc).__name__, exc)
+
+
+def sweep_stale_uploads(now: float | None = None, max_age_seconds: int = UPLOAD_MAX_AGE_SECONDS) -> int:
+    """删除超龄的上传临时文件，返回删除数量。
+
+    为什么需要它：analyze 的 finally 只覆盖"正常走完"的路径。
+    进程崩溃、被杀、或上传后请求体解析失败，都会留下文件——
+    而它们全是文档正文的明文副本，不能靠"下次再说"。
+    """
+    directory = export_dir()
+    cutoff = (now if now is not None else time.time()) - max_age_seconds
+    removed = 0
+    try:
+        entries = list(directory.iterdir())
+    except OSError:
+        return 0
+    for entry in entries:
+        name = entry.name
+        if not (name.startswith(UPLOAD_PREFIX) and name.endswith(UPLOAD_SUFFIX)):
+            continue
+        try:
+            if not entry.is_file() or entry.stat().st_mtime > cutoff:
+                continue
+        except OSError:
+            continue
+        _remove_quietly(entry)
+        removed += 1
+    if removed:
+        LOGGER.info(json.dumps({"module": "pdf-analyzer", "event": "uploads-swept", "removed": removed}))
+    return removed
 
 
 def _iso_now() -> str:

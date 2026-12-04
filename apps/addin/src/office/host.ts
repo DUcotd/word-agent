@@ -7,7 +7,13 @@
  */
 
 import type { HostDiagnostics } from "@word-agent/protocol";
+import { t } from "../i18n/index.js";
 import { normalizeOfficeError, OfficeCallError } from "./errors.js";
+
+export interface OfficeHostError {
+  code: "OfficeScriptMissing" | "OfficeNotReady" | "NotWordHost";
+  message: string;
+}
 
 /** 宿主信息 + 只读状态，UI 头部与诊断报告都用这一份。 */
 export interface OfficeHostInfo {
@@ -26,7 +32,7 @@ export interface OfficeHostInfo {
   /** 非 Word 宿主时为 false，UI 需要显示明确错误而不是静默失败。 */
   isWord: boolean;
   /** onReady 失败时的错误，不抛出，让 UI 仍然可以渲染错误页。 */
-  readyError?: { code: string; message: string };
+  readyError?: OfficeHostError;
 }
 
 const FALLBACK: OfficeHostInfo = {
@@ -41,6 +47,18 @@ const FALLBACK: OfficeHostInfo = {
   userAgent: "",
   isWord: false,
 };
+
+const OFFICE_CONNECTION_MESSAGES = {
+  OfficeScriptMissing: "app.officeScriptMissing",
+  OfficeNotReady: "app.officeNotReady",
+  NotWordHost: "app.notInWord",
+} as const;
+
+export function describeOfficeConnectionIssue(host: OfficeHostInfo): OfficeHostError | null {
+  if (host.isWord) return null;
+  const code = host.readyError?.code ?? "NotWordHost";
+  return { code, message: t(OFFICE_CONNECTION_MESSAGES[code]) };
+}
 
 function readDiagnostics(): { host: string; platform: string; version: string } | null {
   try {
@@ -96,7 +114,32 @@ export interface OfficeReadyInfo {
  * 以为加载项坏了。直接判"脚本没来"能立刻给出可操作的提示。
  */
 function officeScriptLoaded(): boolean {
-  return typeof (globalThis as { Office?: unknown }).Office !== "undefined";
+  return typeof globalThis.Office?.onReady === "function";
+}
+
+/** When the primary script fails, try Microsoft's other CDN before giving up. */
+async function tryOfficeScriptFallback(timeoutMs: number): Promise<void> {
+  if (officeScriptLoaded() || typeof document === "undefined") return;
+  const primary = document.getElementById("wa-office-script");
+  if (!primary) return;
+
+  // Office.js derives the URLs of its runtime scripts from its script tag.
+  primary.remove();
+  const fallback = document.createElement("script");
+  fallback.src = "https://appsforoffice.microsoft.com/lib/1/hosted/office.js";
+  await new Promise<void>((resolve) => {
+    const finish = () => {
+      clearTimeout(timer);
+      fallback.onload = null;
+      fallback.onerror = null;
+      if (!officeScriptLoaded()) fallback.remove();
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    fallback.onload = finish;
+    fallback.onerror = finish;
+    document.head.append(fallback);
+  });
 }
 
 /** 等待 Office.onReady，超时后返回降级信息而不是永久挂起（浏览器内调试必需）。 */
@@ -182,7 +225,7 @@ export function readDocumentFacts(): DocumentFacts {
  */
 export async function bootstrapOffice(options: { timeoutMs?: number } = {}): Promise<OfficeHostInfo> {
   const timeoutMs = options.timeoutMs ?? 15_000;
-  const startedAt = Date.now();
+  await tryOfficeScriptFallback(Math.min(8_000, timeoutMs));
   const ready = await waitForOfficeReady(timeoutMs);
 
   if (!ready) {
@@ -195,7 +238,7 @@ export async function bootstrapOffice(options: { timeoutMs?: number } = {}): Pro
         : {
             code: "OfficeScriptMissing",
             message:
-              "Office.js 没有加载成功。常见原因：无法访问 appsforoffice.microsoft.com（网络限制/代理），或直接在浏览器里打开了任务窗格。在 Word 中打开时请检查网络与代理设置。",
+              "Office.js 没有加载成功。请检查到微软 Office.js CDN 的网络和代理设置，然后重新打开 Word 加载项。",
           },
     };
   }

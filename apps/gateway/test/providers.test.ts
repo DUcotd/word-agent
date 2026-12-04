@@ -47,6 +47,104 @@ describe("SecretStore", () => {
   });
 });
 
+describe("ProviderStore：密钥与服务地址绑定", () => {
+  /*
+   * 密钥是**发给某个地址**的凭证。
+   * 用户把 baseUrl 从自己的服务商改成另一家（或改成一个中间人地址）时，
+   * 如果密钥还留着，下一次请求就会把原服务商的密钥发给新地址——
+   * 而用户完全不知道这件事发生过。
+   */
+  it("地址变化时清除旧密钥，并要求重新填写", async () => {
+    const { dir, secrets, providers } = await makeStores();
+    try {
+      await providers.upsert({ id: "p1", label: "P1", baseUrl: "https://a.example.com/v1", model: "m", apiKey: "sk-a" });
+      expect(await secrets.has("p1")).toBe(true);
+
+      const updated = await providers.upsert({ id: "p1", label: "P1", baseUrl: "https://b.example.com/v1", model: "m" });
+      expect(updated.keyRevoked).toBe(true);
+      expect(await secrets.has("p1")).toBe(false);
+      expect(updated.hasSecret).toBe(false);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("地址不变时保留密钥（改个模型名不该把 Key 清空）", async () => {
+    const { dir, secrets, providers } = await makeStores();
+    try {
+      await providers.upsert({ id: "p1", label: "P1", baseUrl: "https://a.example.com/v1", model: "m1", apiKey: "sk-a" });
+      const updated = await providers.upsert({ id: "p1", label: "P1", baseUrl: "https://a.example.com/v1", model: "m2" });
+      expect(updated.keyRevoked).toBe(false);
+      expect(await secrets.get("p1")).toBe("sk-a");
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("同时改地址并给新密钥时，存的是新密钥", async () => {
+    const { dir, secrets, providers } = await makeStores();
+    try {
+      await providers.upsert({ id: "p1", label: "P1", baseUrl: "https://a.example.com/v1", model: "m", apiKey: "sk-a" });
+      await providers.upsert({ id: "p1", label: "P1", baseUrl: "https://b.example.com/v1", model: "m", apiKey: "sk-b" });
+      expect(await secrets.get("p1")).toBe("sk-b");
+    } finally {
+      await dir.cleanup();
+    }
+  });
+});
+
+describe("ProviderStore：isLocal 不能由调用方随意声明", () => {
+  /*
+   * isLocal 是**数据外发授权**的开关：标成 local 就免掉了 vendorConsent。
+   * 之前 「input.isLocal ?? existing?.isLocal ?? isLocalUrl(...)」 允许调用方
+   * 把任意远程地址标成本地，网关只看到 isLocal=true 就放行。
+   */
+  it("远程地址即使声明 isLocal=true 也不会被当成本地", async () => {
+    const { dir, providers } = await makeStores();
+    try {
+      const record = await providers.upsert({
+        id: "p1", label: "P1", baseUrl: "https://api.example.com/v1", model: "m", apiKey: "sk", isLocal: true,
+      });
+      expect(record.isLocal).toBe(false);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("回环地址自动识别为本地", async () => {
+    const { dir, providers } = await makeStores();
+    try {
+      const record = await providers.upsert({ id: "local", label: "Local", baseUrl: "http://127.0.0.1:11434/v1", model: "m" });
+      expect(record.isLocal).toBe(true);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("局域网地址可以显式声明为本地（自建推理服务）", async () => {
+    const { dir, providers } = await makeStores();
+    try {
+      const record = await providers.upsert({
+        id: "lan", label: "LAN", baseUrl: "http://192.168.1.20:11434/v1", model: "m", isLocal: true,
+      });
+      expect(record.isLocal).toBe(true);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("已存在的本地 Provider 改到远程地址后不再是本地（旧标记不能跟着走）", async () => {
+    const { dir, providers } = await makeStores();
+    try {
+      await providers.upsert({ id: "p1", label: "P1", baseUrl: "http://127.0.0.1:11434/v1", model: "m", isLocal: true });
+      const moved = await providers.upsert({ id: "p1", label: "P1", baseUrl: "https://api.example.com/v1", model: "m", isLocal: true });
+      expect(moved.isLocal).toBe(false);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+});
+
 describe("ProviderStore", () => {
   it("upsert 后重新加载仍能读回（跨进程持久化）", async () => {
     const { dir, secrets, providers } = await makeStores();

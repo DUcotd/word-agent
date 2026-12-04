@@ -2,7 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { EditPlan, OfficeDocumentSession, ToolSpec } from "@word-agent/protocol";
 import { DEFAULT_BUDGET } from "@word-agent/protocol";
 import { PolicyEngine } from "@word-agent/engine";
-import { buildPolicyRequest, checkPolicy, defaultPolicyEngine, protectedRegionsFor, targetAnchorIdsOf } from "./policyGate.js";
+import {
+  MAX_RANGE_EXPANSION,
+  buildPolicyRequest,
+  checkPolicy,
+  defaultPolicyEngine,
+  protectedRegionsFor,
+  targetAnchorIdsOf,
+} from "./policyGate.js";
 
 /**
  * 策略闸门的适配层必须与引擎的九步判定**逐条对齐**。
@@ -74,6 +81,62 @@ describe("targetAnchorIdsOf", () => {
 
   it("没有任何锚点时返回空数组", () => {
     expect(targetAnchorIdsOf({ text: "hi" })).toEqual([]);
+  });
+});
+
+describe("targetAnchorIdsOf 必须看到 range 里的目标", () => {
+  /*
+   * 策略检查只认顶层 anchorId / anchorIds，而 delete_range 的目标在 range 里。
+   * 于是"删除参考文献那一段"在保护检查里一个目标都没命中——
+   * 计划一旦获批，删除范围就可以包含已标记为受保护的段落。
+   */
+  it("range.anchorId 被展开", () => {
+    expect(targetAnchorIdsOf({ range: { anchorId: "p_7" } })).toEqual(["p_7"]);
+  });
+
+  it("range 的闭区间被完整展开（不能只看起点）", () => {
+    expect(targetAnchorIdsOf({ range: { startParagraph: 5, endParagraph: 8 } })).toEqual([
+      "p_5",
+      "p_6",
+      "p_7",
+      "p_8",
+    ]);
+  });
+
+  it("只有 startParagraph 时按单段处理", () => {
+    expect(targetAnchorIdsOf({ range: { startParagraph: 3 } })).toEqual(["p_3"]);
+  });
+
+  it("顶层与 range 里的目标合并去重", () => {
+    expect(targetAnchorIdsOf({ anchorIds: ["p_1"], range: { anchorId: "p_1" } })).toEqual(["p_1"]);
+  });
+
+  it("异常区间不会无限展开", () => {
+    const ids = targetAnchorIdsOf({ range: { startParagraph: 0, endParagraph: 9999 } });
+    expect(ids.length).toBeLessThanOrEqual(MAX_RANGE_EXPANSION);
+    // 但必须覆盖真正的删除上限（50 段），否则保护检查会漏掉后半段。
+    expect(ids.length).toBeGreaterThan(50);
+  });
+
+  it("endParagraph 小于 startParagraph 时不产出目标（交给执行层报错）", () => {
+    expect(targetAnchorIdsOf({ range: { startParagraph: 5, endParagraph: 2 } })).toEqual([]);
+  });
+
+  it("删除参考文献段落在策略层就被拒绝", () => {
+    const approved = plan({
+      authorization: { kind: "exact-plan", planHash: "hash-1", approvedAt: "2026-12-02T00:00:00.000Z" },
+      protectedRegions: protectedRegionsFor({ bibliographyIndexes: [9] }),
+    });
+    const result = checkPolicy(new PolicyEngine(), {
+      plan: approved,
+      tool: spec("delete_range", "high"),
+      args: { range: { startParagraph: 8, endParagraph: 10 } },
+      session: session(),
+      protectedRegions: approved.protectedRegions,
+      targetAnchorIds: targetAnchorIdsOf({ range: { startParagraph: 8, endParagraph: 10 } }),
+    });
+    expect(result.allow).toBe(false);
+    expect(result.code).toBe("DenyProtectedRegion");
   });
 });
 

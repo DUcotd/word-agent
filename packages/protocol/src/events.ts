@@ -42,6 +42,14 @@ export interface ChatRequest {
   stream?: boolean;
   /** 供应商授权确认（数据外发）。 */
   vendorConsent?: boolean;
+  /**
+   * 用户确认外发时**看到的目的地**（Provider 的 baseUrl）。
+   *
+   * 授权必须与目的地绑定：只给布尔值说不清"发给谁"，
+   * 而用户换了一家服务商之后，旧的同意仍然会被当作有效——
+   * 它其实从未覆盖过这个新地址。
+   */
+  vendorConsentTarget?: string;
 }
 
 /** 本地桥健康检查响应。 */
@@ -73,6 +81,8 @@ export type BridgeErrorCode =
   | "ComTimeout"
   | "WordBusy"
   | "InvalidRequest"
+  /** 文档在预览之后发生了变化：按旧下标写入会改错地方，必须重新预览。 */
+  | "DocumentChanged"
   | "Internal";
 
 export interface BridgeError {

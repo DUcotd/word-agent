@@ -51,6 +51,38 @@ export function checkDocumentIdentity(plan: EditPlan, session: OfficeDocumentSes
   return null;
 }
 
+/**
+ * 把目标锚点列表渲染成一句能核对的话。
+ *
+ * 连续的下标压缩成区间（p_5–p_9），否则"删 50 段"会变成一屏锚点，
+ * 用户只会看到一片 p_xx 而无法核对到底删的是哪里。
+ */
+export function describeTargets(targets: readonly string[]): string {
+  if (targets.length === 0) return "未指定目标";
+  const indexes = targets
+    .map((id) => /^p_(\d+)$/.exec(id)?.[1])
+    .filter((value): value is string => value !== undefined)
+    .map((value) => Number.parseInt(value, 10))
+    .sort((a, b) => a - b);
+  if (indexes.length !== targets.length) return targets.slice(0, 5).join("、") + (targets.length > 5 ? "…" : "");
+
+  const ranges: string[] = [];
+  let start = indexes[0]!;
+  let previous = start;
+  for (let index = 1; index < indexes.length; index += 1) {
+    const current = indexes[index]!;
+    if (current === previous + 1) {
+      previous = current;
+      continue;
+    }
+    ranges.push(start === previous ? `p_${start}` : `p_${start}–p_${previous}`);
+    start = current;
+    previous = current;
+  }
+  ranges.push(start === previous ? `p_${start}` : `p_${start}–p_${previous}`);
+  return ranges.join("、");
+}
+
 /** 文档标识可能是完整路径，报错里只显示文件名即可。 */
 function shortName(id: string): string {
   const parts = id.split(/[\\/]/);
@@ -86,6 +118,22 @@ export interface OperationResult {
    * 剩下 11 段留在文档里，用户以为已经全部撤回。
    */
   undoSteps?: number;
+  changeCounts?: { changed: number; already: number };
+  /**
+   * 这一步实际改动的锚点。
+   *
+   * 失败时同样要填：批量写入改了一半就失败，那半批锚点是用户唯一能核对的线索。
+   * 只存锚点、不存正文——隐私约束不变。
+   */
+  changedTargets?: string[];
+  /**
+   * 这一步写入了**一部分**就失败了（批量写入改到中途校验不通过）。
+   *
+   * 与 ok=false 同时出现：失败是真的，但"什么都没写"是假的。
+   */
+  partial?: boolean;
+  /** 这一步的写入结果未知（写进去了但没有通过读回校验，或写入中途抛错）。 */
+  writeUncertain?: boolean;
 }
 
 /** 整个计划的执行结果。 */
@@ -110,6 +158,27 @@ export interface ExecutionResult {
    * UI 用它决定要不要显示"恢复到此快照"：没有快照时显示那个按钮是骗人的。
    */
   snapshotId?: string | null;
+  /**
+   * 需要用户**单独确认**的高风险操作。
+   *
+   * 非空时本次执行**一个字节都没写**：调用方必须把这几条展示给用户，
+   * 拿到确认后带上 `confirmedOperationIds` 重新调用。
+   *
+   * 为什么不能只依赖"用户已经批准了整份计划"：批准是对整份计划的概括性同意，
+   * 而删除是不可逆的——PolicyEngine 因此把 delete_range 标成 high，
+   * 并要求单独确认。执行器之前**完全忽略**了这个标记，
+   * 于是"高风险需单独确认"只是策略层的一句注释。
+   */
+  requiresConfirmation?: HighRiskConfirmation[];
+}
+
+/** 一条待确认的高风险操作，带上**解析后的完整目标**供用户核对。 */
+export interface HighRiskConfirmation {
+  operationId: string;
+  tool: string;
+  reason: string;
+  /** 会被改动的锚点（删除区间已完整展开）。 */
+  targets: string[];
 }
 
 /**
@@ -137,6 +206,13 @@ export async function executePlan(
      * 于是可以给出真实的 before 值——而不是让模型自己复述一遍。
      */
     dryRun?: boolean;
+    beforeWrite?: () => Promise<void>;
+    /**
+     * 用户已单独确认过的高风险操作 ID。
+     *
+     * 只有出现在这里、且**目标未变**的操作才会被执行。空数组等价于"什么都没确认"。
+     */
+    confirmedOperationIds?: readonly string[];
   } = {},
 ): Promise<ExecutionResult> {
   const results: OperationResult[] = [];
@@ -291,9 +367,20 @@ export async function executePlan(
     };
   }
 
+  const confirmations: HighRiskConfirmation[] = [];
+
   for (const operation of mutatingOperations) {
     const spec = getToolSpec(operation.tool);
     if (!spec) continue; // 未知工具在下面的逐条执行里会给出更准确的错误。
+
+    /*
+     * 目标锚点必须**先解析完整范围**再交给策略引擎。
+     *
+     * delete_range 的目标在 range 里，而 range 可能是
+     * { startParagraph: 5, endParagraph: 9 } 这样的闭区间——
+     * 只看顶层 anchorId 会让中间那几段完全绕过保护检查。
+     */
+    const targetAnchorIds = targetAnchorIdsOf(operation.arguments);
 
     const gate = checkPolicy(defaultPolicyEngine, {
       plan,
@@ -302,7 +389,7 @@ export async function executePlan(
       session,
       scope: ctx.scope ?? null,
       protectedRegions: plan.protectedRegions,
-      targetAnchorIds: targetAnchorIdsOf(operation.arguments),
+      targetAnchorIds,
       operationCountSoFar: results.length,
     });
 
@@ -314,6 +401,38 @@ export async function executePlan(
         results,
         stoppedAt: operation.operationId,
         message: `策略拒绝（${gate.code ?? "Denied"}）：${gate.reason ?? "未通过安全检查"}。未执行任何修改。`,
+      };
+    }
+
+    /*
+     * 高风险工具：策略允许，但要求用户**单独确认**（计划 4.1.3）。
+     *
+     * 这里不直接执行，也不静默忽略——把解析后的完整目标交给调用方去问。
+     */
+    if (gate.requiresConfirmation) {
+      confirmations.push({
+        operationId: operation.operationId,
+        tool: operation.tool,
+        reason: gate.reason ?? "高风险操作需要单独确认",
+        targets: targetAnchorIds,
+      });
+    }
+  }
+
+  if (confirmations.length > 0) {
+    const confirmed = new Set(options.confirmedOperationIds ?? []);
+    const missing = confirmations.filter((item) => !confirmed.has(item.operationId));
+    if (missing.length > 0) {
+      return {
+        ok: false,
+        applied: 0,
+        total: plan.operations.length,
+        results,
+        stoppedAt: missing[0]!.operationId,
+        message:
+          `有 ${missing.length} 个高风险操作需要你单独确认后才能执行，本次未做任何修改：` +
+          missing.map((item) => `${item.tool}（${describeTargets(item.targets)}）`).join("；"),
+        requiresConfirmation: missing,
       };
     }
   }
@@ -346,6 +465,14 @@ export async function executePlan(
     if (!captured.ref) snapshotNote = captured.error;
   } else if (!dryRun && !snapshotsEnabled && mutatingCount > 0) {
     snapshotNote = "你在设置里关闭了「持久化快照」";
+  }
+
+  if (mutatingCount > 0 && options.beforeWrite) {
+    try {
+      await options.beforeWrite();
+    } catch (error) {
+      return { ok: false, applied: 0, total: plan.operations.length, results, stoppedAt: null, message: (error as Error).message };
+    }
   }
 
   // 5) 逐条执行，遇到失败立即停止。
@@ -404,19 +531,33 @@ export async function executePlan(
 
     // 只读操作在计划里出现时直接跳过执行（它们没有副作用，也不该占预算）。
     if (spec.sideEffect === "read") {
-      results.push({ operationId: operation.operationId, tool: operation.tool, ok: true, durationMs: 0 });
+      results.push({ operationId: operation.operationId, tool: operation.tool, ok: true, durationMs: 0, undoSteps: 0 });
       continue;
     }
 
     const started = Date.now();
     const result = await executeOperation(operation, ctx, spec, dryRun);
+    const data = result.data as
+      | { undoSteps?: number; changedCount?: number; alreadyCount?: number; writeUncertain?: boolean; partial?: boolean }
+      | undefined;
+    const wroteSomething =
+      result.ok ||
+      (typeof data?.undoSteps === "number" && data.undoSteps > 0) ||
+      data?.partial === true ||
+      data?.writeUncertain === true;
+    const targets = targetAnchorIdsOf(operation.arguments);
     results.push({
       operationId: operation.operationId,
       tool: operation.tool,
       ok: result.ok,
       ...(result.ok ? {} : { error: result.error ?? { code: "Internal", message: "未知错误" } }),
       durationMs: Date.now() - started,
-      ...(result.ok ? { undoSteps: undoStepsOf(result) } : {}),
+      ...(result.ok || typeof data?.undoSteps === "number" ? { undoSteps: dryRun ? 0 : undoStepsOf(result) } : {}),
+      // 失败但写过东西时也要带上目标——那是用户唯一能核对"动过哪儿"的线索。
+      ...(!dryRun && wroteSomething && targets.length > 0 ? { changedTargets: targets } : {}),
+      ...(typeof data?.changedCount === "number" && typeof data.alreadyCount === "number"
+        ? { changeCounts: { changed: data.changedCount, already: data.alreadyCount } }
+        : {}),
       /*
        * warnings 与 verification 必须带出去。
        *
@@ -426,11 +567,23 @@ export async function executePlan(
        */
       ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
       ...(result.verification ? { verification: result.verification } : {}),
+      ...(data?.partial === true ? { partial: true } : {}),
+      ...(data?.writeUncertain === true ? { writeUncertain: true } : {}),
     });
 
     if (!result.ok) {
       const applied = results.filter((r) => r.ok).length;
       const reason = `第 ${results.length} 个操作（${operation.tool}）失败：${result.error?.message ?? "未知原因"}。`;
+      /*
+       * 这一次操作自己可能已经写了一部分（批量工具逐段写入，后面某段校验失败）。
+       * 那部分**必须算进回滚步数**——否则它会留在文档里，
+       * 而失败消息说的是"已回到执行前状态"。
+       */
+      const partial = data as
+        | { undoSteps?: number; writeUncertain?: boolean; partial?: boolean; succeeded?: number }
+        | undefined;
+      const partialSteps = typeof partial?.undoSteps === "number" && partial.undoSteps > 0 ? partial.undoSteps : 0;
+      const writeUncertain = data?.writeUncertain === true;
 
       /*
        * 失败即回滚。
@@ -443,14 +596,25 @@ export async function executePlan(
        * 回滚用 Word 自己的撤销栈（Document.undo(times)），不用快照重建文档：
        * 重建会把用户在这次计划之外的所有编辑一起冲掉。
        */
-      const rollback = applied > 0 ? await rollbackApplied(ctx, sumUndoSteps(results)) : { ok: true, message: "无已应用的修改，无需回滚。" };
+      /*
+       * 回滚步数 = 已成功操作产生的步数 + 失败这一步**确认写入**的步数。
+       *
+       * 之前只算前者：一个 format_text 带 12 个锚点、改到第 7 个校验失败时，
+       * 前 6 段已经改了，而回滚一步都不会退——文档停在半改状态。
+       */
+      const undoSteps = rollbackStepsForFailure(results, partialSteps);
+      const rollback = !writeUncertain && undoSteps > 0 ? await rollbackApplied(ctx, undoSteps) : null;
 
       /*
        * 回滚失败时给出可操作的下一步，而不是只说"失败了"。
        * 有快照 → 可以走恢复向导（把执行前的 docx 另存为新文件）；
        * 没快照 → 只能靠 Word 撤销栈或手动检查。
        */
-      const recovery = rollback.ok
+      const recovery = writeUncertain
+        ? `请核对文档中刚才的修改位置，确认结果后再提交。${snapshotRef ? recoveryNoteOf(snapshotRef, snapshotNote) : ""}`
+        : rollback === null
+        ? "这一步未确认有写入，请核对文档。"
+        : rollback.ok
         ? "文档已回到执行前状态。"
         : snapshotRef
           ? `回滚失败（${rollback.message}）。已保存执行前快照 ${snapshotRef.snapshotId.slice(0, 8)}…，可在「操作记录」里点「恢复到执行前」用快照还原正文。`
@@ -458,17 +622,21 @@ export async function executePlan(
 
       return {
         ok: false,
-        applied,
+        applied: applied + Number(partialSteps > 0 || writeUncertain),
         total: plan.operations.length,
         results,
         stoppedAt: operation.operationId,
-        message: `${reason}${recovery}`,
+        message:
+          `${reason}` +
+          (partialSteps > 0 ? `这一步已经写入了 ${partialSteps} 处，已计入回滚。` : "") +
+          recovery,
+        ...(writeUncertain ? { undoSteps: 0 } : {}),
         snapshotId: snapshotRef?.snapshotId ?? null,
       };
     }
   }
 
-  const applied = results.filter((r) => r.ok).length;
+  const applied = dryRun ? results.filter((r) => r.ok).length : results.filter((r) => r.ok && r.undoSteps !== 0).length;
   const undoSteps = sumUndoSteps(results);
   return {
     ok: true,
@@ -558,13 +726,35 @@ export function recoveryNoteOf(snapshotRef: { snapshotId: string } | null, snaps
  * `{ before, applied: { bold: true } }`——那里的 applied 是"应用了什么格式"，
  * 不是数量。只有 number 才是计数。
  */
+/**
+ * 失败时应该回滚多少步。
+ *
+ * = 已成功操作产生的步数 + **失败这一步确认写入的步数**。
+ *
+ * 为什么必须单独抽出来：之前只算前者，于是"一个 format_text 带 12 个锚点、
+ * 改到第 7 个校验失败"时，前 6 段已经改了，而回滚一步都不会退——
+ * 文档停在半改状态，失败消息却说"已回到执行前状态"。
+ *
+ * 反过来也不能多退：把失败的那一次也算进去会退掉用户自己的编辑。
+ * 所以只认 writer 明确报告的 undoSteps，不按"尝试次数"估算。
+ */
+export function rollbackStepsForFailure(
+  results: readonly OperationResult[],
+  partialSteps: number,
+): number {
+  const succeeded = sumUndoSteps(results);
+  const partial = Number.isFinite(partialSteps) && partialSteps > 0 ? Math.floor(partialSteps) : 0;
+  return succeeded + partial;
+}
+
 /** 已成功执行的那些操作一共产生了多少个撤销步。 */
 export function sumUndoSteps(results: readonly OperationResult[]): number {
-  return results.reduce((sum, r) => sum + (r.ok ? r.undoSteps ?? 1 : 0), 0);
+  return results.reduce((sum, r) => sum + (r.undoSteps ?? (r.ok ? 1 : 0)), 0);
 }
 
 export function undoStepsOf(result: { data?: unknown }): number {
-  const data = result.data as { applied?: unknown } | null | undefined;
+  const data = result.data as { applied?: unknown; undoSteps?: unknown } | null | undefined;
+  if (typeof data?.undoSteps === "number" && Number.isInteger(data.undoSteps) && data.undoSteps >= 0) return data.undoSteps;
   if (data && typeof data === "object" && typeof data.applied === "number" && Number.isFinite(data.applied)) {
     return Math.max(1, Math.floor(data.applied));
   }

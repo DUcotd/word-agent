@@ -11,6 +11,7 @@
 
 import { normalizeOfficeError, OfficeCallError } from "./errors.js";
 import { runInWord } from "./host.js";
+import { hashText } from "./hash.js";
 
 /** 跳转到指定页。页码 1 基。 */
 export async function gotoPage(pageIndex: number, select = false): Promise<void> {
@@ -83,7 +84,7 @@ export async function scrollWindow(direction: "up" | "down", unit: "page" | "lin
  * selectMode 用 "Start" 而不是 "Select"：选中整段会让用户的下一步输入
  * 直接覆盖掉那段文字，属于破坏性副作用。
  */
-export async function revealParagraph(paragraphIndex: number): Promise<void> {
+export async function revealParagraph(paragraphIndex: number, expectedTextHash?: string): Promise<void> {
   try {
     await runInWord(async (context) => {
       const paragraphs = context.document.body.paragraphs;
@@ -92,6 +93,13 @@ export async function revealParagraph(paragraphIndex: number): Promise<void> {
       const paragraph = paragraphs.items[paragraphIndex];
       if (!paragraph) {
         throw new OfficeCallError("ItemNotFound", `段落下标越界：${paragraphIndex}`);
+      }
+      if (expectedTextHash !== undefined) {
+        paragraph.load("text");
+        await context.sync();
+        if (hashText(paragraph.text) !== expectedTextHash) {
+          throw new OfficeCallError("ItemNotFound", "原文段落已变化。");
+        }
       }
       paragraph.select("Start");
       await context.sync();

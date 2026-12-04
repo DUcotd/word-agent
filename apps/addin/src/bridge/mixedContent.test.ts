@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveBaseUrl } from "./http.js";
+import { DEFAULT_BRIDGE_URL } from "../state/settings.js";
 
 /**
  * https 页面不能直连 http 本地服务。
@@ -43,5 +44,16 @@ describe("本地服务地址改写", () => {
 
   it("末尾斜杠会被去掉", () => {
     expect(resolveBaseUrl("http://127.0.0.1:5178///")).toBe("http://127.0.0.1:5178");
+  });
+
+  it("routes both the current and saved development bridge defaults to Vite", () => {
+    vi.stubGlobal("window", { location: new URL("https://localhost:3000/index.html") });
+    try {
+      expect(resolveBaseUrl(DEFAULT_BRIDGE_URL)).toBe("/__bridge");
+      expect(resolveBaseUrl("http://127.0.0.1:5179")).toBe("/__bridge");
+      expect(resolveBaseUrl("http://127.0.0.1:54321")).toBe("http://127.0.0.1:54321");
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

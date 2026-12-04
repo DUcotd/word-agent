@@ -173,22 +173,82 @@ public sealed record FormatRequest : DocumentCommandRequest
     [JsonPropertyName("dryRun")]
     public bool DryRun { get; init; }
 
+    /// <summary>
+    /// 预览时看到的文档指纹（"sha256:..."）。
+    ///
+    /// 为什么需要它：预览（dryRun）与真正写入之间可能隔了几分钟，
+    /// 期间用户完全可能自己改过文档——那时段落下标已经偏移，
+    /// 按预览时的下标写下去就是改错地方，而读回校验看的是刚写进去的内容，还会"通过"。
+    ///
+    /// 提供时服务端**在写入前**核对；不一致直接拒绝（409 DocumentChanged）。
+    /// 不提供时跳过校验（向后兼容），但调用方应尽量带上。
+    /// </summary>
+    [JsonPropertyName("expectedFingerprint")]
+    public string? ExpectedFingerprint { get; init; }
+
+    /// <summary>
+    /// 段落格式修改项。
+    ///
+    /// <b>契约别名</b>：侧栏历史上发的是 <c>paragraphs</c>，而契约文档写的是
+    /// <c>paragraphFormat</c>。两边都收，是因为"字段名对不上"的表现是
+    /// 服务端回 400「没有要修改的格式项」——用户看到的是"排版功能坏了"，
+    /// 而不是"我们改过字段名"。
+    ///
+    /// 但**别名不能悄悄生效**：两个字段同时出现时直接拒绝，
+    /// 否则"我发的到底是哪一份"永远说不清。见 <see cref="HasConflictingParagraphAliases"/>。
+    /// </summary>
     [JsonPropertyName("paragraphFormat")]
     public List<ParagraphFormatChange>? ParagraphFormat { get; init; }
 
+    /// <summary>侧栏实际发出的字段名（与 paragraphFormat 同义）。</summary>
+    [JsonPropertyName("paragraphs")]
+    public List<ParagraphFormatChange>? Paragraphs { get; init; }
+
     [JsonPropertyName("tableRowFormat")]
     public List<TableRowFormatChange>? TableRowFormat { get; init; }
+
+    /// <summary>侧栏历史字段名（与 tableRowFormat 同义）。</summary>
+    [JsonPropertyName("tableRows")]
+    public List<TableRowFormatChange>? TableRows { get; init; }
+
+    /// <summary>合并别名后的表格行格式项。</summary>
+    [JsonIgnore]
+    public List<TableRowFormatChange>? EffectiveTableRowFormat => TableRowFormat ?? TableRows;
+
+    /// <summary>合并别名后的段落格式项；两者都没给时为 null。</summary>
+    [JsonIgnore]
+    public List<ParagraphFormatChange>? EffectiveParagraphFormat => ParagraphFormat ?? Paragraphs;
+
+    /// <summary>两个别名是否互相矛盾（矛盾时调用方必须回 400，而不是任选一个）。</summary>
+    [JsonIgnore]
+    public bool HasConflictingParagraphAliases => ParagraphFormat is not null && Paragraphs is not null;
+
+    /// <summary>表行别名是否也同时给了（与段落别名同理）。</summary>
+    [JsonIgnore]
+    public bool HasConflictingTableRowAliases => TableRowFormat is not null && TableRows is not null;
 }
 
 /// <summary>POST /doc/format 响应。</summary>
 public sealed record FormatResponse
 {
+    /// <summary>
+    /// 是否**全部**修改项都生效。
+    ///
+    /// false 有两种情况，调用方必须都能识别：
+    /// 1. 文档只读（applied=0，rejected 里有一条 document）；
+    /// 2. 部分生效（applied&gt;0 且 rejected 非空）——这是最危险的一种，
+    ///    因为它"看起来成功了一半"。
+    /// </summary>
     [JsonPropertyName("ok")]
     public bool Ok { get; init; }
 
     /// <summary>实际生效（dryRun 时为"将生效"）的修改项数。</summary>
     [JsonPropertyName("applied")]
     public int Applied { get; init; }
+
+    /// <summary>被拒绝的条数。为 0 时与 ok=true 等价，便于调用方一眼判断。</summary>
+    [JsonPropertyName("rejectedCount")]
+    public int RejectedCount => Rejected?.Count ?? 0;
 
     /// <summary>受影响的节点标识，例如 "p_12"、"t0r2"。</summary>
     [JsonPropertyName("changedNodes")]
@@ -201,6 +261,16 @@ public sealed record FormatResponse
     [JsonPropertyName("rejected")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<RejectedChange>? Rejected { get; init; }
+
+    /// <summary>
+    /// 执行后读回的文档指纹。
+    ///
+    /// 调用方必须用它推进 expectedCurrentVersion：否则下一步会把
+    /// "自己刚刚的合法修改"当成外部改动而中止整个任务。
+    /// </summary>
+    [JsonPropertyName("observedFingerprint")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ObservedFingerprint { get; init; }
 }
 
 /// <summary>被拒绝的修改项。</summary>

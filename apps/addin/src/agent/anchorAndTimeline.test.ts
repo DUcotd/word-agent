@@ -1,7 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { appReducer, INITIAL_STATE } from "../state/store.js";
 import { parseAnchorId } from "./toolExecutor.js";
 
 /**
@@ -47,33 +45,18 @@ describe("parseAnchorId", () => {
   });
 });
 
-/**
- * 聊天渲染必须按时间顺序。
- *
- * 实测问题：所有工具卡片统一堆在列表末尾，于是
- * "先说话 → 再查证 → 再总结"在界面上显示成"总结在上、工具在下"。
- * 顺序反了，用户没法据此判断 AI 到底做了什么。
- */
-const here = dirname(fileURLToPath(import.meta.url));
-const chat = readFileSync(resolve(here, "../ui/ChatPanel.tsx"), "utf8");
-
-describe("工具卡片插回它真正发生的位置", () => {
-  it("渲染时按 bubbleId 过滤，而不是整块堆在末尾", () => {
-    expect(chat).toMatch(/state\.toolTrace\.filter\(\(trace\) => trace\.bubbleId === entry\.id\)/);
-  });
-
-  it("工具调用之后的第一段文字会开新气泡", () => {
-    // 不开新气泡的话，后续文字会被追加到调用**之前**那个气泡里，顺序又反了。
-    expect(chat).toMatch(/if \(toolRanSinceText\) \{/);
-    expect(chat).toMatch(/toolRanSinceText = true;/);
-  });
-
-  it("所有气泡都要收尾（不能只 finish 第一个）", () => {
-    // 只 finish 第一个的话，后面的气泡永远转圈、按钮永远灰着。
-    expect(chat).toMatch(/for \(const bubbleId of bubbleIds\) dispatch\(\{ type: "chat\/finish"/);
-  });
-
-  it("落库按气泡分别写，而不是合并成一大段", () => {
-    expect(chat).toMatch(/for \(const \[bubbleId, text\] of bubbles\)/);
+describe("Tool progress in a conversation turn", () => {
+  it("keeps the tool event attached to the same reply when its final answer replaces progress text", () => {
+    const draft = appReducer(INITIAL_STATE, {
+      type: "chat/add",
+      entry: { id: "a1", role: "assistant", content: "正在查找", streaming: true, createdAt: "2026-12-03T00:00:00Z" },
+    });
+    const reading = appReducer(draft, {
+      type: "trace/start",
+      entry: { id: "tool1", tool: "search_text", status: "running", argumentsSummary: "", startedAt: "", bubbleId: "a1" },
+    });
+    const finished = appReducer(reading, { type: "chat/finish", id: "a1", content: "回答和原文" });
+    expect(finished.chat).toMatchObject([{ id: "a1", content: "回答和原文", streaming: false }]);
+    expect(finished.toolTrace).toMatchObject([{ id: "tool1", bubbleId: "a1" }]);
   });
 });

@@ -52,6 +52,62 @@ public sealed class OperationStoreTests
         Assert.False(store.TryGet("op_exp", out _));
     }
 
+    /// <summary>
+    /// 幂等登记必须在**执行之前**。
+    ///
+    /// 只在执行结束后 Remember 的话，排队期间就超时的请求根本没进过表——
+    /// 客户端超时后重试同一个 key，服务端会当作全新请求再执行一遍，
+    /// 而 COM 超时的语义恰恰是"可能已经执行"，重试是最危险的动作。
+    /// </summary>
+    [Fact]
+    public void TryBeginBlocksConcurrentSameKey()
+    {
+        var store = new OperationStore();
+        Assert.True(store.TryBegin("op_busy"));
+        Assert.False(store.TryBegin("op_busy"), "同一个 key 在结果落盘前不允许再次进入");
+    }
+
+    [Fact]
+    public void PendingEntryIsNotReturnedAsCachedResult()
+    {
+        var store = new OperationStore();
+        store.TryBegin("op_pending");
+        // 占位不是结果：调用方不能把"还在跑"当成"已完成"。
+        Assert.False(store.TryGet("op_pending", out var cached));
+        Assert.Null(cached);
+    }
+
+    [Fact]
+    public void RememberReplacesPendingPlaceholder()
+    {
+        var store = new OperationStore();
+        Assert.True(store.TryBegin("op_done"));
+        store.Remember("op_done", new MeasureResponse());
+        Assert.True(store.TryGet("op_done", out var cached));
+        Assert.NotNull(cached);
+        // 结果落盘后仍然不允许重复执行。
+        Assert.False(store.TryBegin("op_done"));
+    }
+
+    [Fact]
+    public void AbandonReleasesPlaceholderSoRetryIsPossible()
+    {
+        var store = new OperationStore();
+        Assert.True(store.TryBegin("op_retry"));
+        // 明确失败（文档不存在等）不缓存：调用方需要能重试一次失败的操作。
+        store.Abandon("op_retry");
+        Assert.True(store.TryBegin("op_retry"));
+    }
+
+    [Fact]
+    public void AbandonDoesNotDropStoredResult()
+    {
+        var store = new OperationStore();
+        store.Remember("op_keep", new MeasureResponse());
+        store.Abandon("op_keep");
+        Assert.True(store.TryGet("op_keep", out _));
+    }
+
     [Fact]
     public void SameKeyKeepsFirstResult()
     {

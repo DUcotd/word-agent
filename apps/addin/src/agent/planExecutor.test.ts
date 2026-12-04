@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { EditPlan } from "@word-agent/protocol";
 import { DEFAULT_BUDGET } from "@word-agent/protocol";
-import { executePlan } from "./planExecutor.js";
+import { getToolSpec } from "@word-agent/tools";
+import { describeTargets, executePlan, rollbackStepsForFailure } from "./planExecutor.js";
 import { approvePlan, buildEditPlan } from "./planBuilder.js";
 import type { ToolExecutionContext } from "./toolExecutor.js";
 
@@ -72,7 +73,7 @@ function tracker(observedVersion: string, readOnly = false): TrackerStub {
  */
 const sharedFontState = { bold: false, italic: false, superscript: false, subscript: false };
 
-function makeOfficeContext() {
+function makeOfficeContext(insertedText = "") {
   const fontState = sharedFontState;
   const font = {
     get bold() { return fontState.bold; },
@@ -90,7 +91,13 @@ function makeOfficeContext() {
     highlightColor: "NoColor",
     load: () => undefined,
   };
-  const range = { text: "正文", font, insertText: () => undefined, select: () => undefined, load: () => undefined };
+  const range = {
+    text: "正文",
+    font,
+    insertText: () => ({ text: insertedText, load: () => undefined }),
+    select: () => undefined,
+    load: () => undefined,
+  };
   const paragraph = { text: "正文", style: "Normal", font, getRange: () => range, load: () => undefined };
   return {
     document: {
@@ -118,6 +125,77 @@ function ctx(stub: TrackerStub | null): ToolExecutionContext {
 
 /** 记录 Document.undo 的调用次数，用于断言回滚真的发生了。 */
 const undoCalls: number[] = [];
+
+describe("失败回滚必须算上「这一步已经写入的部分」", () => {
+  /*
+   * 一个批量工具先改了几段、随后有一段校验失败时，前面那几段已经在文档里了。
+   * 汇总层之前把这一批的写入明细整包丢掉，执行器据此一步都不回滚——
+   * 文档停在半改状态，而失败消息说的是"已回到执行前状态"。
+   */
+  it("回滚步数 = 已成功操作的步数 + 失败这一步确认写入的步数", () => {
+    const results = [
+      { operationId: "o1", tool: "format_text", ok: true, durationMs: 1, undoSteps: 12 },
+      { operationId: "o2", tool: "apply_style", ok: true, durationMs: 1, undoSteps: 3 },
+    ];
+    // 失败的那一步写了 6 处才校验失败：这 6 步也在文档里，必须一起退。
+    expect(rollbackStepsForFailure(results, 6)).toBe(21);
+  });
+
+  it("失败这一步一步都没写成时不额外退（不能多退用户自己的编辑）", () => {
+    const results = [{ operationId: "o1", tool: "format_text", ok: true, durationMs: 1, undoSteps: 2 }];
+    expect(rollbackStepsForFailure(results, 0)).toBe(2);
+    expect(rollbackStepsForFailure(results, Number.NaN)).toBe(2);
+    expect(rollbackStepsForFailure(results, -5)).toBe(2);
+  });
+});
+
+describe("高风险操作必须单独确认", () => {
+  /*
+   * PolicyEngine 把 delete_range 判成"允许但需要单独确认"，
+   * 而执行器之前**完全忽略**了这个标记：用户批准整份计划 = 删除直接执行。
+   * "高风险需单独确认"于是只是策略层的一句注释。
+   */
+  function deletePlan(): EditPlan {
+    const built = buildEditPlan({
+      documentId: "d1",
+      baseVersion: "v1",
+      expectedCurrentVersion: "v1",
+      intent: "删一段",
+      calls: [{ id: "c1", name: "delete_range", arguments: '{"range":{"startParagraph":2}}' }],
+      specs: new Map([["delete_range", getToolSpec("delete_range")!]]),
+    } as never);
+    return approvePlan({ ...built, protectedRegionsKnown: true });
+  }
+
+  it("未确认时一个字节都不写，并列出待确认的操作与目标", async () => {
+    const built = deletePlan();
+    const result = await executePlan(built, ctx(tracker("v1")));
+    expect(result.ok).toBe(false);
+    expect(result.applied).toBe(0);
+    expect(result.requiresConfirmation).toHaveLength(1);
+    expect(result.requiresConfirmation?.[0]?.tool).toBe("delete_range");
+    // 目标必须是**展开后的完整范围**，用户才能核对到底删哪儿。
+    expect(result.requiresConfirmation?.[0]?.targets).toEqual(["p_2"]);
+    expect(result.message).toContain("单独确认");
+  });
+
+  it("确认后继续执行（不是永久拒绝）", async () => {
+    const built = deletePlan();
+    const result = await executePlan(built, ctx(tracker("v1")), {
+      confirmedOperationIds: [built.operations[0]!.operationId],
+    });
+    // 会走到真实 writer（缺 Office 环境），所以断言"不是被确认闸门拦下的"
+    expect(result.requiresConfirmation).toBeUndefined();
+    expect(result.message).not.toContain("单独确认");
+  });
+
+  it("describeTargets 把连续下标压成区间（否则一屏锚点无法核对）", () => {
+    expect(describeTargets([])).toBe("未指定目标");
+    expect(describeTargets(["p_1"])).toBe("p_1");
+    expect(describeTargets(["p_5", "p_6", "p_7"])).toBe("p_5–p_7");
+    expect(describeTargets(["p_1", "p_2", "p_9"])).toBe("p_1–p_2、p_9");
+  });
+});
 
 describe("executePlan 的前置闸门", () => {
   it("未获批准的计划被拒绝", async () => {
@@ -287,6 +365,32 @@ describe("executePlan 的前置闸门", () => {
     // 失败消息必须说明"没有快照可用"，并指出原因是用户自己的设置。
     expect(result.message).toContain("持久化快照");
     expect(result.snapshotId ?? null).toBeNull();
+  });
+
+  it("keeps an unverified insertion eligible for document refresh without guessing an undo step", async () => {
+    undoCalls.length = 0;
+    const spec = getToolSpec("insert_text")!;
+    const built = buildEditPlan({
+      documentId: "d1",
+      baseVersion: "v1",
+      expectedCurrentVersion: "v1",
+      intent: "追加测试文字",
+      calls: [{ id: "append", name: "insert_text", arguments: JSON.stringify({ text: "结论", position: "end" }) }],
+      specs: new Map([[spec.name, spec]]),
+      protectedRegionsKnown: true,
+    });
+    const run = vi.fn(async (batch: (context: unknown) => Promise<unknown>) => batch(makeOfficeContext("未通过校验")));
+    vi.stubGlobal("Word", { run });
+    try {
+      const result = await executePlan(approvePlan(built), ctx(tracker("v1")));
+      expect(result).toMatchObject({ ok: false, applied: 1, undoSteps: 0 });
+      expect(result.results[0]?.error?.code).toBe("UnknownResult");
+      expect(result.message).toContain("核对");
+      expect(run).toHaveBeenCalledOnce();
+      expect(undoCalls).toEqual([]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("试运行不写文档、不拍快照、不产生撤销步数", async () => {

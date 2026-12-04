@@ -90,6 +90,39 @@ describe("normalizeUpstreamError", () => {
   });
 });
 
+describe("RequestRegistry 取消竞态", () => {
+  /*
+   * 同一个 requestId 可以被重复注册（客户端重试、超时重发）。
+   * 新请求会 abort 旧请求并顶替它在表里的位置，而旧请求的 finally 随后仍会
+   * 执行 release(requestId)——如果 release 只按 id 删，删掉的就是**新请求**：
+   * 新请求从此无法被取消，也永远不会被清理。
+   */
+  it("旧请求结束时不会把顶替它的新请求从取消表里删掉", () => {
+    const registry = new RequestRegistry();
+    const oldEntry = registry.register("req-1");
+    const newEntry = registry.register("req-1");
+
+    // 旧请求的 finally 先执行。
+    registry.release("req-1", oldEntry);
+    expect(registry.has("req-1")).toBe(true);
+
+    // 新请求仍然可被取消——这正是"用户点了停止"要生效的那条路径。
+    expect(registry.cancel("req-1").found).toBe(true);
+    expect(newEntry.controller.signal.aborted).toBe(true);
+
+    registry.release("req-1", newEntry);
+    expect(registry.has("req-1")).toBe(false);
+  });
+
+  it("同 id 重复注册会中止旧请求（避免双份上游计费）", () => {
+    const registry = new RequestRegistry();
+    const first = registry.register("req-2");
+    registry.register("req-2");
+    expect(first.controller.signal.aborted).toBe(true);
+    expect(first.cancelReason).toBe("superseded");
+  });
+});
+
 describe("snippet", () => {
   it("折叠空白并截断", () => {
     expect(snippet("a\n\nb   c")).toBe("a b c");

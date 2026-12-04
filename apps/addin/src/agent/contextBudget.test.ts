@@ -65,11 +65,18 @@ describe("大结果裁剪", () => {
   });
 
   it("单条超长字符串被截断并标注原长度", () => {
-    const result = compactToolResult({ ok: true, data: { text: "字".repeat(10000) } });
+    const result = compactToolResult({ ok: true, data: { text: "字".repeat(10000) } }, 3000);
     const parsed = JSON.parse(result.content) as { data: { text: string } };
-    expect(parsed.data.text.length).toBeLessThan(1000);
+    expect(parsed.data.text.length).toBeLessThan(3000);
     expect(parsed.data.text.endsWith("…")).toBe(true);
     expect(result.truncation.droppedFields.some((f) => f.includes("10000"))).toBe(true);
+  });
+
+  it("总长度在预算内时保留完整正文", () => {
+    const text = "字".repeat(10000);
+    const result = compactToolResult({ ok: true, data: { text } });
+    expect(result.truncation.truncated).toBe(false);
+    expect(JSON.parse(result.content).data.text).toBe(text);
   });
 
   it("最终字符数确实低于原始字符数", () => {
@@ -120,7 +127,7 @@ describe("提示注入扫描", () => {
           : // 每条都写长一点，确保整体确实超出预算、触发裁剪。
             `正常段落 ${i}：${"内容".repeat(60)}`,
     }));
-    const result = compactToolResult({ ok: true, data: { items } });
+    const result = compactToolResult({ ok: true, data: { items } }, 7000);
     expect(result.truncation.truncated).toBe(true);
     expect(result.injection.findings.length).toBeGreaterThan(0);
   });

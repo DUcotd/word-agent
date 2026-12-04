@@ -1,4 +1,4 @@
-import { describe, expect, it, afterEach } from "vitest";
+import { describe, expect, it, afterEach, vi } from "vitest";
 import { bootstrapOffice } from "./host.js";
 
 /**
@@ -10,6 +10,7 @@ import { bootstrapOffice } from "./host.js";
  */
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete (globalThis as unknown as { Office?: unknown }).Office;
 });
 
@@ -41,5 +42,31 @@ describe("Office.js 未加载", () => {
     const host = await bootstrapOffice({});
     expect(host.readOnly).toBe(true);
     expect(host.fullName).toBeNull();
+  });
+
+  it("tries Microsoft's alternate script after the primary script fails", async () => {
+    const primary = { remove: vi.fn() };
+    const fallback = { src: "", onload: null as (() => void) | null, remove: vi.fn() };
+    vi.stubGlobal("document", {
+      getElementById: () => primary,
+      createElement: () => fallback,
+      head: {
+        append: () => {
+          const info = { host: "Word", platform: "PC" };
+          vi.stubGlobal("Office", {
+            onReady: (callback: (value: typeof info) => void) => {
+              callback(info);
+              return Promise.resolve(info);
+            },
+          });
+          fallback.onload?.();
+        },
+      },
+    });
+
+    expect((await bootstrapOffice({ timeoutMs: 100 })).isWord).toBe(true);
+    expect(primary.remove).toHaveBeenCalledOnce();
+    expect(fallback.src).toBe("https://appsforoffice.microsoft.com/lib/1/hosted/office.js");
+    expect(fallback.remove).not.toHaveBeenCalled();
   });
 });

@@ -50,7 +50,21 @@ const chatRequestSchema = z
     temperature: z.number().min(0).max(2).optional(),
     maxTokens: z.number().int().positive().max(1_000_000).optional(),
     stream: z.boolean().optional(),
+    /**
+     * 数据外发授权。
+     *
+     * 保留布尔形式（向后兼容），但**推荐**用 vendorConsentTarget 绑定目的地：
+     * 布尔值只说明"用户同意外发"，说不清"发给谁"。用户换了一家服务商之后，
+     * 旧的同意仍然会被当作有效——而它其实从未覆盖过这个新地址。
+     */
     vendorConsent: z.boolean().optional(),
+    /**
+     * 用户确认外发时**看到的目的地**（Provider 的 baseUrl）。
+     *
+     * 网关会把它与当前 Provider 的实际地址比对：不一致即视为未授权。
+     * 这是"授权与目的地绑定"的落地形式。
+     */
+    vendorConsentTarget: z.string().min(1).max(2048).optional(),
   })
   .strict();
 
@@ -67,11 +81,52 @@ function writeChunk(reply: FastifyReply, text: string): boolean {
   return reply.raw.write(text);
 }
 
-async function writeEvent(reply: FastifyReply, event: StreamEvent): Promise<void> {
+/**
+ * 等待内核缓冲区排空。
+ *
+ * 只等 `drain` 是不够的：连接在等待期间断开时，`drain` **永远不会触发**
+ * （可写流被销毁后不会再排空），于是这条 await 一直挂着——
+ * 上游已经中止了，但请求永远走不到 finally，取消表里那条记录也就永远不释放。
+ *
+ * 因此同时监听 close / error，并在 signal 中止时立刻退出等待。
+ * 返回 false 表示"连接已经没了，别再写了"。
+ */
+function waitForDrain(reply: FastifyReply, signal: AbortSignal): Promise<boolean> {
+  const raw = reply.raw;
+  if (raw.destroyed || raw.writableEnded) return Promise.resolve(false);
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (writable: boolean): void => {
+      if (settled) return;
+      settled = true;
+      raw.off("drain", onDrain);
+      raw.off("close", onClose);
+      raw.off("error", onClose);
+      signal.removeEventListener("abort", onAbort);
+      resolve(writable);
+    };
+    const onDrain = (): void => finish(true);
+    const onClose = (): void => finish(false);
+    const onAbort = (): void => finish(false);
+
+    raw.once("drain", onDrain);
+    raw.once("close", onClose);
+    raw.once("error", onClose);
+    if (signal.aborted) {
+      finish(false);
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+/** 写入一个事件；连接已断开时返回 false，调用方据此停止整条流。 */
+async function writeEvent(reply: FastifyReply, event: StreamEvent, signal: AbortSignal): Promise<boolean> {
+  if (reply.raw.destroyed || reply.raw.writableEnded) return false;
   const ok = writeChunk(reply, encodeSseEvent(event));
-  if (!ok) {
-    await new Promise<void>((resolve) => reply.raw.once("drain", () => resolve()));
-  }
+  if (ok) return true;
+  return waitForDrain(reply, signal);
 }
 
 /** 注册对话路由。 */
@@ -94,9 +149,44 @@ export function registerChatRoutes(app: FastifyInstance, ctx: GatewayContext): v
     if (!apiKey && !provider.isLocal) {
       throw new GatewayError("SecretMissing", `Provider 未配置 API Key：${provider.id}`);
     }
-    // 数据外发授权：本地模型不涉及外发，远程 Provider 必须由调用方显式声明。
-    if (ctx.config.requireVendorConsent && !provider.isLocal && body.vendorConsent !== true) {
-      throw new GatewayError("VendorConsentRequired", "未获得供应商数据外发授权（vendorConsent）");
+    /*
+     * 数据外发授权：本地模型不涉及外发，远程 Provider 必须由调用方显式声明。
+     *
+     * 关键改动：授权必须**绑定目的地**。
+     *
+     * 之前只检查一个布尔值：用户为服务商 A 勾了"同意外发"，之后把地址改成 B，
+     * 那个 true 依然有效——于是文档内容被发往一个用户从未确认过的地址。
+     * 现在要求 vendorConsentTarget 与 Provider 的实际 baseUrl 一致；
+     * 只有布尔值而没有目标时，仍然接受（向后兼容），但会记一条审计日志，
+     * 让"谁在什么授权下发了什么"可查。
+     */
+    if (ctx.config.requireVendorConsent && !provider.isLocal) {
+      if (body.vendorConsent !== true) {
+        throw new GatewayError("VendorConsentRequired", "未获得供应商数据外发授权（vendorConsent）");
+      }
+      const target = normalizeConsentTarget(body.vendorConsentTarget);
+      const actual = normalizeConsentTarget(provider.baseUrl);
+      if (target !== null && target !== actual) {
+        ctx.logger.warn("chat.consent_target_mismatch", {
+          module: "chat",
+          providerId: provider.id,
+          // 只记地址，不记任何消息内容。
+          consentTarget: target,
+          actualTarget: actual,
+        });
+        throw new GatewayError(
+          "VendorConsentRequired",
+          `外发授权与实际服务地址不一致（授权的是 ${target}，当前是 ${actual}）。请重新确认要发送到哪个地址。`,
+        );
+      }
+      if (target === null) {
+        ctx.logger.info("chat.consent_unbound", {
+          module: "chat",
+          providerId: provider.id,
+          actualTarget: actual,
+          note: "调用方只给了布尔授权，未绑定目的地",
+        });
+      }
     }
 
     const active = ctx.registry.register(body.requestId);
@@ -128,13 +218,17 @@ export function registerChatRoutes(app: FastifyInstance, ctx: GatewayContext): v
       "x-accel-buffering": "no",
     });
 
-    const emit = async (event: StreamEvent): Promise<void> => {
+    /*
+     * emit 返回 false 表示连接已经没了：此时继续写只会抛 ERR_STREAM_WRITE_AFTER_END，
+     * 而那个异常会盖掉真正的原因（客户端断开）。
+     */
+    const emit = async (event: StreamEvent): Promise<boolean> => {
       streamedEvents += 1;
-      await writeEvent(reply, event);
+      return writeEvent(reply, event, controller.signal);
     };
 
     try {
-      await emit({ type: "start", requestId: body.requestId, model: body.model });
+      if (!(await emit({ type: "start", requestId: body.requestId, model: body.model }))) return;
       for await (const chunk of ctx.client.streamChat(
         {
           provider,
@@ -154,7 +248,7 @@ export function registerChatRoutes(app: FastifyInstance, ctx: GatewayContext): v
       )) {
         if (clientGone) break;
         const event = mapUpstreamChunk(chunk, body.requestId);
-        if (event) await emit(event);
+        if (event && !(await emit(event))) break;
       }
     } catch (error) {
       const gatewayError = normalizeChatError(error, {
@@ -173,13 +267,14 @@ export function registerChatRoutes(app: FastifyInstance, ctx: GatewayContext): v
         durationMs: Date.now() - startedAt,
       });
       if (!clientGone) {
-        await emit(errorEvent(body.requestId, gatewayError.code, gatewayError.message, gatewayError.retryable));
-        await emit({ type: "done", requestId: body.requestId, finishReason: "error" });
+        const wrote = await emit(errorEvent(body.requestId, gatewayError.code, gatewayError.message, gatewayError.retryable));
+        if (wrote) await emit({ type: "done", requestId: body.requestId, finishReason: "error" });
       }
     } finally {
       clearTimeout(timeoutTimer);
       reply.raw.off("close", onClose);
-      ctx.registry.release(body.requestId);
+      // 带上 entry：同 id 的新请求可能已经顶替了这条，不能把它的注册删掉。
+      ctx.registry.release(body.requestId, active);
       if (!clientGone && !reply.raw.writableEnded) reply.raw.end();
       ctx.logger.info("chat.finished", {
         module: "chat",
@@ -213,6 +308,25 @@ export function registerChatRoutes(app: FastifyInstance, ctx: GatewayContext): v
     // 找不到不代表失败：请求可能已经正常结束，客户端不需要为此报错。
     return { cancelled: outcome.found, requestId: parsed.data.requestId };
   });
+}
+
+/**
+ * 归一化"外发目的地"。
+ *
+ * 只比较 scheme + host + port + path：大小写、末尾斜杠、默认端口的写法差异
+ * 不应该让一次合法授权被判成不匹配（那会逼着用户反复确认同一个地址）。
+ */
+export function normalizeConsentTarget(value: string | null | undefined): string | null {
+  const trimmed = value?.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    const path = url.pathname.replace(/\/+$/, "");
+    const port = url.port === "" ? "" : `:${url.port}`;
+    return `${url.protocol}//${url.hostname.toLowerCase()}${port}${path}`;
+  } catch {
+    return trimmed.replace(/\/+$/, "").toLowerCase();
+  }
 }
 
 /**

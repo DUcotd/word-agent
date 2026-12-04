@@ -108,4 +108,12 @@ describe("streamChat 连接阶段重试", () => {
     // 只有一次请求：成功之后不会因为别的原因再发一次。
     expect(upstream.calls.length).toBe(1);
   });
+
+  it("a stream closed without a finish reason or DONE fails without resending", async () => {
+    const partial = 'data: {"choices":[{"delta":{"content":"partial"}}]}\n\n';
+    const upstream = fakeUpstream(() => sseResponse([partial]));
+    const client = new OpenAiCompatibleClient({ fetchImpl: upstream.fetchImpl });
+    await expect(collect(client)).rejects.toMatchObject({ code: "UpstreamInvalidResponse", retryable: true });
+    expect(upstream.calls).toHaveLength(1);
+  });
 });

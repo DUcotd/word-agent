@@ -21,6 +21,7 @@ import {
 } from "@fluentui/react-components";
 import type { CapabilityRecord } from "@word-agent/protocol";
 import { t } from "../i18n/index.js";
+import { describeOfficeConnectionIssue } from "../office/host.js";
 import { useAppStore } from "../state/store.js";
 import { runDiagnostics } from "./probes.js";
 import {
@@ -43,7 +44,15 @@ const useStyles = makeStyles({
   sectionTitle: { fontSize: "12px", fontWeight: 600, marginTop: "6px" },
   warn: { fontSize: "11px", color: tokens.colorPaletteRedForeground1 },
   hint: { fontSize: "11px", opacity: 0.75 },
-  table: { fontSize: "11px" },
+  table: {
+    fontSize: "11px",
+    tableLayout: "fixed",
+    width: "100%",
+    overflowWrap: "anywhere",
+    "& th:first-child": { width: "41%" },
+    "& th:nth-child(2)": { width: "23%" },
+  },
+  statusBadge: { maxWidth: "100%", whiteSpace: "normal", height: "auto" },
   verdict: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" },
 });
 
@@ -80,6 +89,7 @@ export function DiagnosticsPanel(): React.ReactElement {
   const [collectorUrl, setCollectorUrl] = useState(loadCollectorUrl());
   const [collectorOnline, setCollectorOnline] = useState<boolean | null>(null);
   const [delivery, setDelivery] = useState<{ channel: string; delivered: boolean; detail: string } | null>(null);
+  const wordReady = state.host?.isWord === true;
 
   // 进入诊断页时探测一次收集器：让用户在点"开始探测"之前就知道报告会送去哪。
   useEffect(() => {
@@ -107,7 +117,7 @@ export function DiagnosticsPanel(): React.ReactElement {
     setError(null);
     setProgress("");
     // 修改测试必须双重条件：显式选择运行 + 勾选"独立测试文档"，缺一即跳过。
-    const modificationAuthorized = runModification && confirmedIsolated;
+    const modificationAuthorized = state.host.isWord && runModification && confirmedIsolated;
     const testDocument = {
       fileName: state.host.fullName ?? t("diag.unsavedDocument"),
       readOnly: state.host.readOnly,
@@ -126,6 +136,7 @@ export function DiagnosticsPanel(): React.ReactElement {
     try {
       const result = await runDiagnostics({
         host: hostDiagnostics,
+        officeIssue: describeOfficeConnectionIssue(state.host),
         session: state.session,
         testDocument,
         // 首屏耗时由 main.tsx 在首次渲染后写入 window，避免把性能数据放进 React 状态。
@@ -246,6 +257,7 @@ export function DiagnosticsPanel(): React.ReactElement {
       <div className={styles.section}>
         <Checkbox
           checked={runModification}
+          disabled={!wordReady}
           onChange={(_, data) => {
             setRunModification(data.checked === true);
             // 关闭修改测试时同时撤销确认，避免"确认状态"被记住。
@@ -332,7 +344,7 @@ export function DiagnosticsPanel(): React.ReactElement {
                   <TableRow key={record.id}>
                     <TableCell>{record.id}</TableCell>
                     <TableCell>
-                      <Badge size="tiny" appearance="tint" color={STATUS_COLOR[record.status]}>
+                      <Badge className={styles.statusBadge} size="tiny" appearance="tint" color={STATUS_COLOR[record.status]}>
                         {t(STATUS_KEY[record.status])}
                       </Badge>
                     </TableCell>
@@ -397,7 +409,7 @@ export function DiagnosticsPanel(): React.ReactElement {
                     <TableRow key={probe.id}>
                       <TableCell>{probe.name}</TableCell>
                       <TableCell>
-                        <Badge size="tiny" appearance="tint" color={STATUS_COLOR[probe.status]}>
+                        <Badge className={styles.statusBadge} size="tiny" appearance="tint" color={STATUS_COLOR[probe.status]}>
                           {t(STATUS_KEY[probe.status])}
                         </Badge>
                       </TableCell>
@@ -420,6 +432,7 @@ export function DiagnosticsPanel(): React.ReactElement {
 
           <div className={styles.section}>
             <span className={styles.sectionTitle}>{t("diag.fileExport")}</span>
+            {report.fileExports.length === 0 && <span className={styles.hint}>{t("diag.wordChecksSkipped")}</span>}
             {report.fileExports.map((item) => (
               <div key={item.kind} className={item.ok ? styles.hint : styles.warn}>
                 {item.ok
@@ -433,7 +446,7 @@ export function DiagnosticsPanel(): React.ReactElement {
           <div className={styles.section}>
             <span className={styles.sectionTitle}>{t("diag.modification")}</span>
             {modificationRows.length === 0 ? (
-              <span className={styles.hint}>{t("diag.isolatedBlocked")}</span>
+              <span className={styles.hint}>{t(wordReady ? "diag.isolatedBlocked" : "diag.wordChecksSkipped")}</span>
             ) : (
               modificationRows.map((row) => (
                 <div key={row.id} className={row.passed === false ? styles.warn : styles.hint}>

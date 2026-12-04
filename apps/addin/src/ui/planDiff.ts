@@ -44,7 +44,7 @@ const SEPARATOR = "\n---\n";
  * 格式类操作（format_text / apply_style / set_paragraph_layout …）没有可读的
  * "前后文本"，硬造一个对照反而误导——那类操作本来就在卡片上列了参数摘要。
  */
-export function buildPlanDiff(operations: readonly OperationLike[], nodes: NodeSource | null): PlanDiff | null {
+export function buildPlanDiff(operations: readonly OperationLike[], nodes: NodeSource | null, selectionText?: string): PlanDiff | null {
   const rows: Array<{ before: string; after: string }> = [];
 
   for (const op of operations) {
@@ -70,7 +70,7 @@ export function buildPlanDiff(operations: readonly OperationLike[], nodes: NodeS
 
       // replace_selection 等：原文 → 新文本。
       rows.push({
-        before: target?.text ?? t("planDiff.selection"),
+        before: (op.tool === "replace_selection" ? selectionText : undefined) ?? target?.text ?? t("planDiff.selection"),
         after: newText,
       });
       continue;

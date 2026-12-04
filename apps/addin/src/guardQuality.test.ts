@@ -60,15 +60,12 @@ const SOURCE_GUARDS = [
   "ui/errorSurfaces.test.ts",
   "ui/toolResultSurfaces.test.ts",
   "state/operationPersistence.test.ts",
-  "state/runModePersistence.test.ts",
   "state/settingsLoad.test.ts",
-  "ui/failurePersistence.test.ts",
   "bridge/wiring.test.ts",
   "bridge/wiringAccounted.test.ts",
   "office/sessionBootstrap.test.ts",
   "ui/modelServiceForm.test.ts",
   "agent/indexFirstReads.test.ts",
-  "agent/anchorAndTimeline.test.ts",
 ];
 
 describe("源码守卫必须区分「出现」与「使用」", () => {

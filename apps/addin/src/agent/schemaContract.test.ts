@@ -112,14 +112,35 @@ describe("rangeSchema 的每种定位方式都必须在每个使用者里实现"
   });
 
   it("每个使用 range 的工具都读了全部三种定位字段", () => {
+    /*
+     * 允许两种实现方式：
+     * 1. 分支里直接读 `range.<key>`；
+     * 2. 分支调用共享的 `resolveDeleteRange`（它读全部三种字段）。
+     *
+     * 为什么允许第 2 种：delete_range 的范围解析被抽成共享函数，
+     * 是因为**策略层和执行层必须用同一份解析**——各写一遍正是
+     * 「保护检查看 A 范围、删除执行 B 范围」的成因。
+     * 抽出去之后分支里自然看不到 range.endParagraph，
+     * 但那不代表它没被读；下面的第二条断言直接检查解析器本身。
+     */
     const missing: string[] = [];
     for (const spec of rangeTools) {
       const branch = branchOf(spec.name);
+      if (branch.includes("resolveDeleteRange(")) continue;
       for (const key of RANGE_KEYS) {
         if (!branch.includes(`range.${key}`)) missing.push(`${spec.name}.${key}`);
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  it("共享的范围解析器读了全部三种定位字段", () => {
+    const start = executorSource.indexOf("export function resolveDeleteRange");
+    expect(start).toBeGreaterThan(-1);
+    const body = executorSource.slice(start, start + 1200);
+    for (const key of RANGE_KEYS) {
+      expect(body.includes(`range.${key}`), `resolveDeleteRange 未读 range.${key}`).toBe(true);
+    }
   });
 });
 

@@ -65,6 +65,55 @@ export interface ExportPdfResult {
   pageCount: number;
 }
 
+/** POST /doc/format 的单段格式项（契约字段名）。 */
+export interface ParagraphFormatChange {
+  paragraphIndex: number;
+  pageBreakBefore?: boolean;
+  keepWithNext?: boolean;
+  keepTogether?: boolean;
+}
+
+/** POST /doc/format 的表格行格式项。 */
+export interface TableRowFormatChange {
+  tableIndex: number;
+  rowIndex: number;
+  allowBreakAcrossPages?: boolean;
+}
+
+export interface FormatRequestInput {
+  documentId: string;
+  operationKey: string;
+  /** 只计算不写入（预览）。 */
+  dryRun?: boolean;
+  paragraphFormat?: ParagraphFormatChange[];
+  tableRowFormat?: TableRowFormatChange[];
+  /**
+   * 预览时看到的文档指纹。
+   *
+   * 带上它，服务端会在写入**之前**核对文档是否已变化：
+   * 预览与写入之间用户改过文档时，段落下标已经偏移，按旧下标写就是改错地方。
+   */
+  expectedFingerprint?: string;
+}
+
+/** POST /doc/format 的响应。 */
+export interface FormatResult {
+  /**
+   * 是否**全部**修改项都生效。
+   *
+   * false 有两种：只读（applied=0）与部分生效（applied>0 且 rejected 非空）。
+   * 后者最危险——它"看起来成功了一半"，不检查就会以为全改好了。
+   */
+  ok: boolean;
+  applied: number;
+  changedNodes?: string[];
+  dryRun?: boolean;
+  /** 被拒绝的条目及原因。失败关闭：调用方必须把它当成"没改成"。 */
+  rejected?: Array<{ target: string; reason: string }>;
+  /** 执行后读回的文档指纹；调用方用它推进自己的版本号。 */
+  observedFingerprint?: string;
+}
+
 export interface SaveCopyResult {
   ok: boolean;
   path: string;
@@ -217,13 +266,25 @@ export class BridgeClient {
    * 而 COM 的 ParagraphFormat 是 Word 自己的对象模型，写进去就是真的生效。
    * 两条路径并存：优先 COM（可用时），OOXML 作为降级。
    */
-  async format(input: {
-    documentId: string;
-    operationKey: string;
-    paragraphs?: Array<{ paragraphIndex: number; pageBreakBefore?: boolean; keepWithNext?: boolean; keepTogether?: boolean }>;
-    tableRows?: Array<{ tableIndex: number; rowIndex: number; allowBreakAcrossPages?: boolean }>;
-  }): Promise<{ ok: boolean; appliedParagraphs?: number; appliedTableRows?: number }> {
-    return requestJson(this.auth, "/doc/format", { method: "POST", body: input, timeoutMs: 30_000 });
+  async format(input: FormatRequestInput): Promise<FormatResult> {
+    /*
+     * 字段名必须与服务端契约一致。
+     *
+     * 之前这里发的是 `paragraphs`，而服务端（以及 SERVICES-HTTP-CONTRACT.md）
+     * 读的是 `paragraphFormat`：请求被 400「没有要修改的格式项」拒掉，
+     * 而界面上看起来只是"排版功能坏了"。
+     *
+     * 服务端现在两种写法都收（兼容已发布的侧栏），但客户端必须发**契约名**。
+     */
+    const body = {
+      documentId: input.documentId,
+      operationKey: input.operationKey,
+      dryRun: input.dryRun === true,
+      ...(input.paragraphFormat ? { paragraphFormat: input.paragraphFormat } : {}),
+      ...(input.tableRowFormat ? { tableRowFormat: input.tableRowFormat } : {}),
+      ...(input.expectedFingerprint ? { expectedFingerprint: input.expectedFingerprint } : {}),
+    };
+    return requestJson<FormatResult>(this.auth, "/doc/format", { method: "POST", body, timeoutMs: 30_000 });
   }
 
   /**
@@ -266,6 +327,8 @@ export class BridgeClient {
         return "Word 正忙，请稍后重试";
       case "InvalidRequest":
         return "请求参数不合法";
+      case "DocumentChanged":
+        return "文档在预览之后发生了变化，段落下标可能已偏移。请重新预览再写入";
       default:
         return `Bridge 内部错误：${error.message}`;
     }
