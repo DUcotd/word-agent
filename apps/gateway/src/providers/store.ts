@@ -29,6 +29,21 @@ export interface ProviderStoreOptions {
 }
 
 /**
+ * 读盘时按地址重新判定 isLocal。
+ *
+ * 为什么不能直接信任落盘值：旧版本把调用方传来的 `isLocal: false` 原样存了下来
+ * （`input.isLocal ?? ... ?? isLocalUrl(...)` 的 ?? 短路），于是 127.0.0.1 的本地模型
+ * 在 providers.json 里永久标着 isLocal=false。只修 upsert 不够——那份坏记录还躺在盘上，
+ * 每次启动都会被读回来，用户必须手动重存一遍 Provider 才能恢复。
+ *
+ * 这里以地址为准重算：本地就是本地，私有网段保留显式声明，公网一律算远程。
+ */
+function reconcileIsLocal(record: ProviderRecord): ProviderRecord {
+  const derived = isLocalUrl(record.baseUrl) || (record.isLocal === true && isPrivateHost(record.baseUrl));
+  return derived === record.isLocal ? record : { ...record, isLocal: derived };
+}
+
+/**
  * Provider 仓库。
  * 所有对外方法返回的都是**副本**，避免调用方改到内部状态导致落盘内容与内存不一致。
  */
@@ -183,7 +198,7 @@ export class ProviderStore {
       const raw = await readFile(this.filePath, "utf8");
       const parsed = JSON.parse(raw) as Partial<ProviderFile>;
       const providers = Array.isArray(parsed.providers)
-        ? parsed.providers.filter(isProviderRecord).map(cloneRecord)
+        ? parsed.providers.filter(isProviderRecord).map(reconcileIsLocal).map(cloneRecord)
         : [];
       this.cache = providers;
       return providers.map(cloneRecord);

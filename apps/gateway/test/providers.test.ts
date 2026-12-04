@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SecretStore } from "../src/providers/secrets.ts";
 import { ProviderStore } from "../src/providers/store.ts";
@@ -351,3 +352,127 @@ describe("probeProvider", () => {
     expect(result.checks.every((check) => !check.ok)).toBe(true);
   });
 });
+
+describe("ProviderStore：isLocal 只由地址决定", () => {
+  /*
+   * 回归守卫：侧栏曾无条件发 `isLocal: false`，而旧 upsert 是
+   * `input.isLocal ?? existing?.isLocal ?? isLocalUrl(...)`——
+   * ?? 一旦拿到调用方的 false 就短路，再也不会去看地址。
+   * 结果是 127.0.0.1 上的本地模型被当成远程，每次对话都要求"确认外发"，
+   * 而那个确认按钮当时根本不存在，用户彻底卡死。
+   */
+  it("调用方声明 isLocal:false 时，本地地址仍然判定为本地", async () => {
+    const { dir, providers } = await makeStores();
+    try {
+      const view = await providers.upsert({
+        id: "magpie",
+        label: "magpie",
+        baseUrl: "http://127.0.0.1:3425/v1",
+        model: "group/never-stuck",
+        isLocal: false,
+      });
+      expect(view.isLocal).toBe(true);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("localhost / ::1 同样判定为本地", async () => {
+    const { dir, providers } = await makeStores();
+    try {
+      for (const [id, baseUrl] of [
+        ["a", "http://localhost:8080/v1"],
+        ["b", "http://[::1]:8080/v1"],
+      ] as const) {
+        const view = await providers.upsert({ id, label: id, baseUrl, model: "m" });
+        expect(view.isLocal).toBe(true);
+      }
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("公网地址即使声明 isLocal:true 也不算本地", async () => {
+    const { dir, providers } = await makeStores();
+    try {
+      const view = await providers.upsert({
+        id: "cloud",
+        label: "Cloud",
+        baseUrl: "https://cf.sheapi.cc/v1",
+        model: "m",
+        isLocal: true,
+      });
+      expect(view.isLocal).toBe(false);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  it("局域网私有网段允许显式声明为本地", async () => {
+    const { dir, providers } = await makeStores();
+    try {
+      const view = await providers.upsert({
+        id: "lan",
+        label: "LAN",
+        baseUrl: "http://192.168.1.50:8080/v1",
+        model: "m",
+        isLocal: true,
+      });
+      expect(view.isLocal).toBe(true);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+
+  /*
+   * 坏记录已经在盘上了：只修 upsert 不够，读盘时也必须按地址重算，
+   * 否则用户必须手动重存一遍 Provider 才能恢复。
+   */
+  it("读盘时纠正历史上写坏的 isLocal=false", async () => {
+    const { dir, secrets } = await makeStores();
+    try {
+      const filePath = join(dir.path, "providers.json");
+      await writeFile(
+        filePath,
+        JSON.stringify({
+          version: 1,
+          providers: [
+            {
+              id: "magpie",
+              label: "magpie",
+              baseUrl: "http://127.0.0.1:3425/v1",
+              model: "group/never-stuck",
+              capability: {
+                providerId: "magpie",
+                model: "group/never-stuck",
+                streaming: true,
+                functionCalling: true,
+                parallelToolCalls: true,
+                structuredOutput: true,
+                visionInput: false,
+                contextWindow: 0,
+                maxOutputTokens: 0,
+                reasoningParams: {},
+                strictToolSchema: true,
+                verifiedAt: "2026-12-02T16:38:10.189Z",
+                source: "probed",
+              },
+              isLocal: false,
+              enabled: true,
+              headers: {},
+              createdAt: "2026-12-02T16:15:12.181Z",
+              updatedAt: "2026-12-02T16:38:21.726Z",
+            },
+          ],
+        }),
+        "utf8",
+      );
+      const fresh = new ProviderStore(filePath, { secrets });
+      const view = await fresh.get("magpie");
+      expect(view?.isLocal).toBe(true);
+    } finally {
+      await dir.cleanup();
+    }
+  });
+});
+

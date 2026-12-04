@@ -11,6 +11,7 @@ import {
   Input,
   Label,
   MessageBar,
+  MessageBarActions,
   MessageBarBody,
   Slider,
   Switch,
@@ -448,6 +449,43 @@ export function SettingsPanel({ openGateway = false }: { openGateway?: boolean }
         <Button size="small" appearance="subtle" onClick={() => setAddingNew(true)}>
           {t("settings.editService")}
         </Button>
+      )}
+
+      {/*
+        数据外发确认条。
+
+        为什么必须在这里：ChatPanel 在发出请求前会检查 isConsentValidFor()，
+        未确认就抛 VendorConsentRequired。但此前整个界面**没有任何地方**能写入
+        vendorConsentTarget——文案 key 早就写好了，JSX 却从来没引用过。
+        结果是远程模型永远发不出去：用户看到"请在设置里确认"，而设置里没有那个按钮。
+
+        只对远程 Provider 显示：本地模型（127.0.0.1 / localhost）不涉及外发。
+      */}
+      {consentTarget !== null && (
+        <MessageBar intent={consentConfirmed ? "success" : "warning"}>
+          <MessageBarBody>
+            {consentConfirmed
+              ? t("settings.consentConfirmed", { target: consentTarget })
+              : t("settings.consentNeeded", { target: consentTarget })}
+          </MessageBarBody>
+          {!consentConfirmed && (
+            <MessageBarActions
+              containerAction={
+                <Button
+                  size="small"
+                  appearance="primary"
+                  onClick={() => {
+                    const next: Settings = { ...draft, vendorConsentTarget: consentTarget };
+                    setDraft(next);
+                    if (persist(next)) setMessage({ kind: "success", text: t("settings.consentSaved") });
+                  }}
+                >
+                  {t("settings.consentConfirm", { target: consentTarget })}
+                </Button>
+              }
+            />
+          )}
+        </MessageBar>
       )}
 
       {/*

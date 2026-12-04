@@ -184,15 +184,26 @@ export class GatewayClient {
    * 因为"上游暂时不通"和"没配好"是两件事，处置方式不同。
    */
   async saveProvider(input: ProviderSetupInput, timeoutMs = 180_000): Promise<ProviderSetupResult> {
+    /*
+     * isLocal 不再由侧栏声明。
+     *
+     * 它决定"要不要外发确认"：侧栏无条件发 isLocal:false，网关旧逻辑
+     * （input.isLocal ?? existing?.isLocal ?? isLocalUrl(...)）就因 ?? 短路
+     * 再也不会去看地址——127.0.0.1 的本地模型被当成远程，每次对话都要求
+     * 确认一个根本没离开本机的地址。
+     *
+     * 现在只由网关按 baseUrl 判定（store.ts 的 isLocalUrl / isPrivateHost）。
+     * 侧栏仅保留一个逃生口：用户明确声明"这是局域网自建服务"时才传 true。
+     */
     const body: Record<string, unknown> = {
       id: input.id,
       label: input.label,
       baseUrl: input.baseUrl,
       model: input.model,
-      isLocal: input.isLocal ?? false,
       enabled: true,
       headers: {},
     };
+    if (input.isLocal === true) body.isLocal = true;
     // 留空 = 不改动已保存的密钥。schema 里 apiKey 是可选的，正好对应这个语义。
     if (input.apiKey && input.apiKey.trim().length > 0) body.apiKey = input.apiKey.trim();
 
