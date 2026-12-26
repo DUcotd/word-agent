@@ -69,7 +69,7 @@ public sealed class OperationStore
         }
 
         // 占位不算"有结果"：还在执行中的请求不能当成已完成返回 null。
-        if (entry.Pending)
+        if (entry.IsPending)
         {
             response = null;
             return false;
@@ -110,7 +110,7 @@ public sealed class OperationStore
             return;
         }
 
-        if (_entries.TryGetValue(operationKey!, out var entry) && entry.Pending)
+        if (_entries.TryGetValue(operationKey!, out var entry) && entry.IsPending)
         {
             _entries.TryRemove(operationKey!, out _);
         }
@@ -140,8 +140,8 @@ public sealed class OperationStore
         }
     }
 
-    /// <summary>一条幂等记录；Pending=true 表示"正在执行，还没有结果"。</summary>
-    private sealed record Entry(object? Response, DateTimeOffset StoredAt, bool Pending)
+    /// <summary>一条幂等记录；IsPending=true 表示"正在执行，还没有结果"。</summary>
+    private sealed record Entry(object? Response, DateTimeOffset StoredAt, bool IsPending)
     {
         public static Entry Pending() => new(null, DateTimeOffset.UtcNow, true);
     }

@@ -189,8 +189,8 @@ describe("加密快照存储", () => {
     try {
       const ref = await store.put({ txId: "tx1", kind: "full-docx", data: new TextEncoder().encode("persisted") });
 
-      // 新实例模拟重启
-      const reopened = new EncryptedSnapshotStore({ dir, keys: new StaticKeyProvider(Buffer.alloc(32, 7)) });
+      // 新实例模拟重启：必须沿用同一固定时钟，否则真实时钟早于/晚于 NOW 都会让用例随时间失效
+      const reopened = new EncryptedSnapshotStore({ dir, keys: new StaticKeyProvider(Buffer.alloc(32, 7)), now: () => NOW });
       expect(await reopened.list("tx1")).toHaveLength(1);
       const out = await reopened.get(ref.snapshotId);
       expect(new TextDecoder().decode(out)).toBe("persisted");

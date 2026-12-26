@@ -122,6 +122,22 @@ public static class Assert
         }
     }
 
+    public static void Null(object? value, string? message = null)
+    {
+        if (value is not null)
+        {
+            throw new AssertionException(message ?? $"期望 null，实际 {value}");
+        }
+    }
+
+    public static void NotNull(object? value, string? message = null)
+    {
+        if (value is null)
+        {
+            throw new AssertionException(message ?? "期望非 null，实际 null");
+        }
+    }
+
     public static void NotEqual<T>(T unexpected, T actual, string? message = null)
     {
         if (EqualityComparer<T>.Default.Equals(unexpected, actual))
