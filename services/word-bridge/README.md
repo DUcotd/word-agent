@@ -8,19 +8,18 @@ Word COM 专属能力的本地 Web 服务。只处理 COM 能做而 Office.js �
 ## 1. 运行
 
 ```powershell
-# 构建
-$env:PATH = "D:\AI-Projects\office-js-api\.tools\dotnet;" + $env:PATH
-cd services\word-bridge
-dotnet build
+# 在仓库根目录执行：构建（使用仓库内置 .NET 10 SDK，自动设置 DOTNET_ROOT/TEMP 等）
+powershell -ExecutionPolicy Bypass -File tools/dev/Invoke-Dotnet.ps1 build services/word-bridge/WordBridge.csproj
 
-# 运行（端口 0 = 随机端口）
-$env:DOTNET_ROOT = "D:\AI-Projects\office-js-api\.tools\dotnet"
-.\bin\Debug\net10.0\WordBridge.exe
+# 运行（默认端口 0 = 随机端口，实际端口写入 bridge.port；开发代理 /__bridge 惯例用 5181）
+$env:DOTNET_ROOT = Join-Path (Get-Location) '.tools\dotnet'
+.\services\word-bridge\bin\Debug\net10.0\WordBridge.exe --Bridge:Port 5181
 ```
 
 > **必须设置 `DOTNET_ROOT`**：本机 .NET 10 装在仓库内 `.tools\dotnet`，
 > 不在默认的 `C:\Program Files\dotnet`，否则 apphost 会报
 > "You must install or update .NET to run this application"。
+> 系统已安装 .NET 10 时可省略 `DOTNET_ROOT`；`tools/dev/Invoke-Dotnet.ps1` 与 `Test-Services.ps1` 会自动设置。
 
 启动后写入：
 
@@ -85,6 +84,11 @@ Invoke-RestMethod -Uri "http://127.0.0.1:$port/sessions" -Headers $h
 
 ### 关键语义
 
+**段落索引是 1-based**：`/doc/measure` 的 `paragraphIndexes`、`/doc/format` 的 `paragraphFormat[].paragraphIndex`、
+以及 `/doc/omath` 返回的 `paragraphIndex` 均为 Word `Paragraphs.Item(index)` 的 **1-based** 索引（`1..Count`）。
+任务窗格锚点 `p_N` 是 **0-based**；addin 客户端在调用 `/doc/format`、`/doc/measure` 时 `+1`，
+读回 measure / omath 结果时 `-1`。外部调用方若把 0-based 索引直接传给 Bridge，会测量/改到错误的段落。
+
 **COM 超时**（`504`）：
 
 ```json
@@ -132,7 +136,15 @@ Invoke-RestMethod -Uri "http://127.0.0.1:$port/sessions" -Headers $h
 
 ## 5. COM 兼容性实测结论（2026-12-02，Windows 11 + Word 16.0.20326.20318）
 
-这一节是**真实测试结果**，不是推测。
+这一节是**真实测试结果**，不是推测。先分清两条路线：
+
+- **PowerShell 宿主内的后期绑定**（2026-12-02）：`docs/phase-0-report.md` 记录了 10 项探针中 8 项可用、1 项跨 fixture 复测可用、1 项待验证——
+  `Range.Information`、`ParagraphFormat.PageBreakBefore`、`TableRow.AllowBreakAcrossPages`、`Range.OMaths`、
+  `UndoRecord.StartCustomRecord`、隐藏书签、`PageSetup`、`ExportAsFixedFormat` 等均拿到过真实 Word 的实测值。
+- **下表是经独立 .NET 进程 `WordBridge.exe` 的验证状态**：受限会话中 ROT 枚举为空、无法稳定创建 Word 实例，
+  因此多数端点仍为 ⏳ 待验证；PowerShell 宿主的结论**不能**直接当作 Bridge 进程已验证。
+
+2026-12-26 的真实 Word 任务窗格会话中，Bridge 的 `/sessions` 仍因 ROT 枚举为空而返回 `[]`，`doc.fingerprintCrossCheck` 为 unavailable。
 
 | 项 | 结论 | 证据 / 原因 |
 |---|---|---|
@@ -164,14 +176,10 @@ Invoke-RestMethod -Uri "http://127.0.0.1:$port/sessions" -Headers $h
 ## 6. 测试
 
 ```powershell
-$env:DOTNET_ROOT = "D:\AI-Projects\office-js-api\.tools\dotnet"
-$env:WORDAGENT_STATE_DIR = "D:\AI-Projects\office-js-api\.tools\state"
-cd services\word-bridge
-dotnet build tests\WordBridge.Tests.csproj
-.\tests\bin\Debug\net10.0\WordBridge.Tests.exe
+powershell -ExecutionPolicy Bypass -File tools/dev/Test-Services.ps1
 ```
 
-**84 个用例全部通过**，覆盖：
+**截至 M3（2026-12-26）为 84 个用例通过**（C# word-bridge 套件；M4 为 host 新增测试后数量以脚本输出为准），覆盖：
 
 - 鉴权：token / Origin 白名单 / 时间戳偏差（过去与未来）/ 非数字时间戳 / 缺 nonce / nonce 重放 / nonce 过期复用；
 - JSON 契约：camelCase 字段名、`BindMethod` 序列化值、`requiresReconcile` 只在超时出现、
@@ -194,7 +202,8 @@ dotnet build tests\WordBridge.Tests.csproj
 5. **指纹算法**采用跨端规范 `doc-fp-v1`（见 `docs/engineering/FINGERPRINT-CONTRACT.md`）：
    段落数 + 首段文本哈希 + 末段文本哈希，**不含样式集合**（仅样式变化是已知盲区）。
    C# 与 TS 共用固定向量 `packages/protocol/vectors/doc-fp-v1.json` 并逐条断言，
-   但**尚未完成真机跨端对拍**（在真实 Word 中比对任务窗格与 Bridge 的指纹）。
+   但**尚未完成真机跨端对拍**：2026-12-26 真实 Word 会话中 Bridge ROT 枚举为空（`/sessions` 返回 `[]`），
+   诊断页的 `doc.fingerprintCrossCheck` 如实为 unavailable。需在普通桌面会话中复测。
 6. **审计日志不记录正文**，只记录 documentId / command / operationKey / 耗时 / 错误码 / STA 线程 ID。
 7. 端口文件写失败不会让服务退出（加载项仍可用已知端口访问），但会在 `/health` 的
    `stateFileError` 与日志中暴露。

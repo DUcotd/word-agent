@@ -1,145 +1,111 @@
-# 全套实施计划（Phase 0 → Phase 6）
+# Phase 0 → 6 交付状态对账
 
-> 本文件把 `development-plan.md` 的每个阶段拆成**可验收的交付单元**，并标注当前实现状态。
-> 状态只有三种：`已实现`（有代码且测试通过）、`待真机验证`（有代码，需 Word/COM 实测）、`未开始`。
-> 任何"计划写得完整"都不等于"已实现"。
+> 本文件是早期 `development-plan.md` 各阶段交付单元在 **M1–M4 重构后**的状态对账，不再定义接口或数字。
+> 当前架构与契约以 [README.md](../../README.md)、[M2-KERNEL-API.md](M2-KERNEL-API.md)、[INTERFACES.md](INTERFACES.md) 为准；
+> 发布验证状态以 [RELEASE-0.2.0.md](RELEASE-0.2.0.md) 为准。
+> 状态：✅ 已落地（有代码与测试）；⚠️ 部分（代码在，但验证/范围受限）；❌ 未实现或已在 M2 删除。
+> 最后更新：2026-12-26
 
 ## 总览
 
-| 阶段 | 交付物 | 代码状态 | 真机状态 |
-|---|---|---|---|
-| Phase 0 | 诊断加载项、能力矩阵、报告、COM 探针、部署路线、Benchmark 基线 | 进行中 | 待验证 |
-| Phase 1 | 聊天、配置、会话、Gateway | 进行中 | 待验证 |
-| Phase 2 | Document Intelligence、EditPlan、Policy、Transaction、Verification、10 工具、Alpha | 进行中 | 待验证 |
-| Phase 3 | 页面/样式/表格/OOXML 工具、Agent 模式、文档地图 | 进行中 | 待验证 |
-| Phase 4 | COM Bridge 完整版、多实例绑定、Tool Router COM 路由 | 进行中 | 待验证 |
-| Phase 5 | PDF 视觉闭环、论文规则包 | 进行中 | 待验证 |
-| Phase 6 | Host、安装包、Skills/MCP、Beta | 进行中 | 待验证 |
+| 阶段 | 状态 | 说明 |
+|---|---|---|
+| Phase 0 技术可行性验证 | ⚠️ | 诊断、能力矩阵、报告、COM 探针、部署路线就绪；真实 Word 诊断已跑并保存报告（2026-12-26）；benchmark 0/26 未验证 |
+| Phase 1 基础产品 | ✅ | 聊天、设置、会话、Gateway（SSE / Provider / 密钥 / 快照路由） |
+| Phase 2 Agent 与安全 | ✅（已重构） | 编排集中在 `packages/engine`；intel 保留快照/索引/注入检测；tools 保留 28 工具规范与校验；旧 Anchor Resolver / TransactionManager / Verification Engine 等已删除（见 M2） |
+| Phase 3 高级文档编辑 | ✅ | 页面/样式/表格/OOXML 工具、文档地图、Agent 模式（用户显式授权） |
+| Phase 4 原生能力扩展 | ⚠️ | Word Bridge 代码、C# 测试（截至 M3 为 84）与 `doc-fp-v1` 指纹；PowerShell 宿主实测 COM 可用；独立 .NET Bridge 的 ROT/端到端验证受环境限制 |
+| Phase 5 视觉闭环与规则引擎 | ⚠️ | PDF Analyzer 页面/留白/视觉 diff 已实现（Python 截至 M3 为 57）；论文规则包已在 M2 删除 |
+| Phase 6 产品化 | ⚠️ | Host、安装/卸载/打包脚本、安全自查；M4 修复安装布局的服务托管、健康检查与加载项反向代理；干净 VM 安装未执行 |
 
 ---
 
 ## Phase 0 技术可行性验证
 
-| # | 任务 | 交付单元 | 状态 |
-|---|---|---|---|
-| 0.1 | 仓库与开发环境 | pnpm workspace、tsconfig 基线、Vite、Office.js、HTTPS 证书、PROGRESS/CHANGELOG/ADR | 已实现 |
-| 0.2 | 能力探测页 | `apps/addin/src/diagnostics/` + `office/capabilities.ts` | 待真机验证 |
-| 0.3 | 要求集矩阵 | WordApi 1.1–1.9、WordApiDesktop 1.1–1.5、HiddenDocument 1.3/1.5、Online 1.1 | 待真机验证 |
-| 0.4 | 实测探测 | Range.pages、Page.index/width/height/getRange、Document.windows、Window.*、Document.undo、createDocument | 待真机验证 |
-| 0.5 | 性能基线 | 首屏、读取 100 段、页面集合加载（P50/P95，样本数记录） | 待真机验证 |
-| 0.6 | 报告导出 | phase-0-report.json + .md，结构见 `docs/engineering/PHASE0-REPORT-SCHEMA.md` | 待真机验证 |
-| 0.7 | PDF 导出探测 | getFileAsync(Pdf)：切片数、大小、页数、与状态栏对比 | 待真机验证 |
-| 0.8 | 快照完整性探测 | getFileAsync(Compressed)：未保存内容 + 图片/域/公式/表格/批注/修订 | 待真机验证 |
-| 0.9 | COM Bridge 探针 | `services/word-bridge`：/health、/sessions、ROT 多实例、延迟 | 待真机验证 |
-| 0.10 | 混合内容/CORS | https 任务窗格 → http/https 127.0.0.1 连通性 | 待真机验证 |
-| 0.11 | 文档身份绑定试验 | 3 文档（未保存/只读/另存副本）20 次绑定，0 误写 | 待真机验证 |
-| 0.12 | 部署与安装路线 | 开发者侧载注册表、证书信任、WebView2 回环、防火墙 | 已实现（脚本）／待真机验证 |
-| 0.13 | Benchmark 基线 | 10 fixture + 20 用例 + 运行器 + 报告 | 进行中 |
-| 0.14 | 测试隔离 | 修改类测试强制"独立测试文档"确认 | 已实现（约束）／待真机验证 |
-| 0.15 | 快照隐私最小验证 | AES-256、保留期限、磁盘上限、一键清除 | 未开始 |
-
-**Phase 0 验收门槛**：诊断页在真实 Word 中打开并生成完整报告；Range.pages / Page / Window / Document.undo / getFileAsync(Pdf) 各有一项明确结论；3 文档 20/20 绑定正确且 0 误写；快照完整保存未保存内容与复杂对象；所有修改测试只用独立测试文档。
-
----
+| 交付单元 | 现状 |
+|---|---|
+| 诊断加载项、要求集矩阵、能力矩阵、报告导出 | ✅ 代码在 `apps/addin/src/diagnostics/`；2026-12-26 真实 Word 中已运行并保存报告（Word API 探针 available） |
+| COM 探针 / 部署路线 | ✅ `tools/phase0/Probe-WordCom.ps1` 等在 PowerShell 宿主实测；结果见 `docs/phase-0-report.md`、`docs/phase0/com-probe.json` |
+| 文档身份绑定、混合内容 | ⚠️ `doc-fp-v1`（M1）与开发代理/打包反向代理已实现；真实跨端指纹对拍因 Bridge ROT 看不到会话而不可用；3 文档 20 次绑定未验证 |
+| Benchmark 基线 | ⚠️ 26 个用例与运行器在 `benchmarks/`；最新报告 0/26 已执行、26 跳过、结论 `unverified` |
+| 快照隐私最小验证 | ✅ 加密快照存储（AES-256-GCM、默认 7 天、2GB 上限、清除）在 `packages/tools/src/snapshots/` 并由 Gateway `/v1/snapshots` 使用；密钥由 scrypt 派生而非 DPAPI/Credential Manager（已知偏差） |
 
 ## Phase 1 基础产品
 
-| # | 任务 | 交付单元 | 状态 |
-|---|---|---|---|
-| 1.1 | Manifest + Ribbon + 任务窗格 | `apps/addin/manifest.xml`、`src/commands.ts` | 进行中 |
-| 1.2 | Chat UI | 流式 Markdown、代码块、复制、重新生成、取消 | 进行中 |
-| 1.3 | 设置 | Base URL / API Key / 模型 / 温度 / maxTokens / 代理 | 进行中 |
-| 1.4 | 会话管理 | 新建/重命名/删除 + IndexedDB 历史 | 进行中 |
-| 1.5 | LLM Gateway | SSE、错误处理、重试、超时、请求日志 | 进行中 |
-| 1.6 | Provider Profile 基础版 | 流式、Function Calling、上下文窗口 | 进行中 |
-| 1.7 | 基础 i18n | 中文优先 | 进行中 |
+| 交付单元 | 现状 |
+|---|---|
+| Manifest / Ribbon / 任务窗格 | ✅ `apps/addin/manifest.xml`、`apps/addin/src/commands.ts`、`apps/addin/src/main.tsx` |
+| Chat UI / 设置 / 会话历史 | ✅ `apps/addin/src/ui/ChatPanel.tsx`、`SettingsPanel.tsx`、`ConversationList.tsx` + M3 controllers |
+| LLM Gateway | ✅ `apps/gateway/src/`：`/health`、`/v1/providers`、`/v1/chat`（SSE）、`/v1/chat/cancel`、`/v1/sessions`、`/v1/snapshots` |
+| Provider 配置与能力探测 | ✅ `apps/gateway/src/providers/`；任务窗格「模型」下拉；探测结果为真实上游返回 |
+| 中英文 i18n | ✅ `apps/addin/src/i18n/zh-CN.ts`、`en-US.ts`（M3 已将计划影响/对照文案接到端口） |
 
----
+## Phase 2 Agent 与安全机制（M2 重构后）
 
-## Phase 2 Agent 与安全机制
-
-| # | 任务 | 交付单元 | 状态 |
-|---|---|---|---|
-| 2.1 | Document Intelligence v1 | `packages/intel`：索引、章节路径、结构计数 | 进行中 |
-| 2.2 | Anchor Resolver | `intel/anchor/resolver.ts`：五步算法 + 阈值 + margin | 进行中 |
-| 2.3 | 上下文预算 | `intel/budget/contextBudgeter.ts` | 进行中 |
-| 2.4 | 增量更新 | `intel/index/documentIndex.ts` | 进行中 |
-| 2.5 | EditPlan | `protocol/editplan.ts` + `engine` 计划状态机 | 已实现（类型）／进行中 |
-| 2.6 | Agent Core | `engine/agent/agentLoop.ts` | 进行中 |
-| 2.7 | Policy Engine | `engine/policy/policyEngine.ts` 九条判定 | 进行中 |
-| 2.8 | Transaction Manager v1 | `engine/transaction/transactionManager.ts` 状态机 + 三版本 | 进行中 |
-| 2.9 | Verification Engine v1 | `intel/verification/` 多层校验 | 进行中 |
-| 2.10 | 基础 10 工具 | `packages/tools` | 进行中 |
-| 2.11 | Ask / Edit 模式 | `engine` RunMode + UI | 进行中 |
-| 2.12 | 内部 Alpha 打包 | 侧载包 | 未开始 |
-
----
+| 原交付单元 | 现状 |
+|---|---|
+| Document Intelligence / 增量索引 / 快照 | ✅ `packages/intel/src/snapshot/`、`index/documentIndex.ts` |
+| Anchor Resolver（相似度评分） | ❌ M2 清理时删除；当前锚点为段落 `p_N`，靠计划哈希、策略引擎、版本/身份校验与结构冲突拦截保证不误写（见 M2-KERNEL-API） |
+| 上下文预算 / 检索 / 提示注入检测 | ✅ `packages/engine/src/context/`（预算、检索、轮次聚合、留白覆盖）；注入检测在 `packages/intel/src/security/injection.ts` |
+| EditPlan / 计划构建·授权·影响·对照 | ✅ `packages/engine/src/plan/` + `packages/protocol/src/editplan.ts` |
+| Policy Engine（九步判定，失败关闭） | ✅ `packages/engine/src/policy/policyEngine.ts`、`policyGate.ts` |
+| Agent 工具循环 / 文档对话 | ✅ `packages/engine/src/agent/toolLoop.ts`、`chat/documentChat.ts`（旧 `agentLoop` 已删除） |
+| 执行编排 / 回滚 / 撤销步数 | ✅ `packages/engine/src/execution/planExecutor.ts`；旧 `TransactionManager` 状态机已删除，由执行器 + 计划授权 + 回滚记账承担 |
+| Verification Engine（独立包） | ❌ 独立验证模块已删除；现为 addin 写工具逐条读回验证 + `apps/addin/src/office/ooxml.ts` 的 OOXML 片段校验 + 执行结果 warnings/verification 呈现 |
+| 语义工具 | ✅ 28 个工具规范在 `packages/tools/src/specs/`，注册表/校验在 `registry.ts`、`validate.ts`；执行分支在 `apps/addin/src/agent/toolExecutor.ts` |
+| Ask / Edit 模式 | ✅ 任务窗格运行模式；编辑模式逐份确认，Agent 模式需用户显式授权本任务 |
+| Alpha / 正式安装包 | ⚠️ `installer/Build-Package.ps1` 可产出安装包；0.2.0 未打包、未 bump、未 tag |
 
 ## Phase 3 高级文档编辑
 
-| # | 任务 | 交付单元 | 状态 |
-|---|---|---|---|
-| 3.1 | 页面工具 | get_page_count / get_page_of_node / goto_page / scroll_window / toggle_ribbon | 进行中 |
-| 3.2 | 样式工具 | apply_style、样式继承链 | 进行中 |
-| 3.3 | 表格工具 | inspect_table、set_table_row_cant_split | 进行中 |
-| 3.4 | OOXML 工具 | inspect_layout、set_paragraph_layout、局部补丁 | 进行中 |
-| 3.5 | 页面缓存与文档地图 | `apps/addin/src/ui/DocumentMap.tsx` | 进行中 |
-| 3.6 | Agent 模式 | ScopeAuthorization 执行 | 进行中 |
-| 3.7 | 布局验证 | 读回属性 + PDF 页数/位置初步对比 | 进行中 |
-
----
+| 交付单元 | 现状 |
+|---|---|
+| 页面 / 样式 / 表格 / OOXML 工具 | ✅ 规格在 `packages/tools/src/specs/pageTools.ts`、`layoutTools.ts`、`comTools.ts` 等；实现于 `apps/addin/src/office/` 与 `agent/toolExecutor.ts` |
+| 文档地图 | ✅ `apps/addin/src/ui/` 文档地图与定位；M3 由 `appController`/`chatController` 提供数据 |
+| Agent 模式 | ✅ 显式任务授权（ScopeAuthorization）；换文档/越界失效 |
+| 布局验证 | ✅ 写后读回 + PDF 留白分析；真实 Word 内的完整视觉验收未自动化 |
 
 ## Phase 4 原生能力扩展
 
-| # | 任务 | 交付单元 | 状态 |
-|---|---|---|---|
-| 4.1 | ROT 多实例枚举 | `services/word-bridge/Com/DocumentResolver.cs` | 进行中 |
-| 4.2 | 非侵入式绑定 | path / fingerprint / user-confirmed | 进行中 |
-| 4.3 | 可选书签强绑定 | 默认关闭，40 字符限制 | 未开始 |
-| 4.4 | 精确测量 | Range.Information，不可见返回明确错误 | 进行中 |
-| 4.5 | 分页属性 | PageBreakBefore、AllowBreakAcrossPages | 进行中 |
-| 4.6 | 原生导出 | ExportAsFixedFormat | 进行中 |
-| 4.7 | 公式对象 | Range.OMaths | 进行中 |
-| 4.8 | 分组撤销 | UndoRecord.StartCustomRecord | 进行中 |
-| 4.9 | Router 接入 COM | `engine/router/toolRouter.ts` | 进行中 |
-| 4.10 | Bridge 安全 | token ACL、Origin、nonce、幂等键 | 进行中 |
-
----
+| 交付单元 | 现状 |
+|---|---|
+| Word Bridge / COM 命令 | ✅ `services/word-bridge/`：`Com/Commands/*`（measure、format、export-pdf、omath、save-copy、undo-record、fingerprint）；C# 测试 84（截至 M3） |
+| ROT 多实例绑定、非侵入式绑定 | ⚠️ 实现于 `Com/DocumentResolver.cs`；受限会话中 ROT 枚举为空（`/sessions` 返回 `[]`），真实多文档绑定未验证 |
+| 可选书签强绑定（4.3） | ❌ 未实现 |
+| 精确测量 / 分页属性 / 导出 / 公式 / 分组撤销 | ⚠️ 代码与契约测试就绪，PowerShell 宿主实测可用；经独立 .NET Bridge 的端到端仍待普通桌面会话验证 |
+| Router 接入 COM | ✅ `apps/addin/src/bridge/client.ts` + `agent/toolExecutor.ts` 按能力路由并处理部分写入/超时（M4 修复） |
+| Bridge 安全 | ✅ token / Origin / 时间戳 / nonce / 幂等键 / 审计脱敏（`services/word-bridge/Security/`） |
 
 ## Phase 5 PDF 视觉闭环与规则引擎
 
-| # | 任务 | 交付单元 | 状态 |
-|---|---|---|---|
-| 5.1 | 导出优先级 | Office.js → COM → LibreOffice | 进行中 |
-| 5.2 | 页面分析 | `services/pdf-analyzer`：页尺寸/边距/正文区/块/页眉页脚 | 进行中 |
-| 5.3 | 异常留白分类 | 6 类 + 合理留白白名单 | 进行中 |
-| 5.4 | 页面 ↔ 段落映射 | PDF 坐标与文档节点对应 | 进行中 |
-| 5.5 | 视觉 diff | `/diff` | 进行中 |
-| 5.6 | 论文规则引擎 | `rules/thesis-zh.json` + `intel/rules/` | 已实现（规则数据）／进行中 |
-| 5.7 | 规则包加载/启停 | `intel/rules/rulePack.ts` | 进行中 |
-| 5.8 | 30/100 页端到端 | benchmark 用例 | 未开始 |
-
----
+| 交付单元 | 现状 |
+|---|---|
+| 导出优先级（Office.js → COM 兜底） | ✅ `export_pdf` 先 Office.js `getFileAsync`，失败走 COM 导出并如实提示文件位置 |
+| 页面分析 / 异常留白 / 视觉 diff | ✅ `services/pdf-analyzer/pdf_analyzer/`；测试 57（截至 M3） |
+| 页面 ↔ 段落映射（5.4） | ❌ 未实现（PDF 侧只观察结果；用 `get_page_of_node` 由 Word 侧回答） |
+| 论文规则引擎 / 规则包（5.6–5.7） | ❌ 原 `rules/`、`intel/rules/` 已在 M2 删除；当前没有规则包或规则引擎 |
+| 30/100 页端到端（5.8） | ❌ benchmark 未执行（0/26，unverified） |
 
 ## Phase 6 产品化
 
-| # | 任务 | 交付单元 | 状态 |
-|---|---|---|---|
-| 6.1 | WordAgentHost | `services/host` 托盘、单实例、健康检查、自动重启 | 进行中 |
-| 6.2 | 安装包 | 证书、加载项注册、开始菜单、卸载 | 未开始 |
-| 6.3 | 服务打包 | Node SEA / PyInstaller | 未开始 |
-| 6.4 | 安全加固 | Credential Manager、token、日志脱敏、签名 | 未开始 |
-| 6.5 | 性能优化 | 增量索引、批处理、COM 批量、缓存 | 未开始 |
-| 6.6 | Skills / 记忆 / MCP | Markdown Skills、SQLite+向量、MCP 权限隔离 | 未开始 |
-| 6.7 | Beta 发布与回滚 | 版本化、回滚机制 | 未开始 |
+| 交付单元 | 现状 |
+|---|---|
+| WordAgentHost | ⚠️ `services/host/`：单实例、健康检查、自动重启、Job Object；M4 修复 `bridge.port` 健康探测、安装布局托管 gateway/加载项服务；自动重启故障注入与开机自启未实测 |
+| 安装 / 卸载 / 打包 | ⚠️ `installer/` 脚本与 `installer/package/serve-addin.mjs`（静态 + `/__gw` `/__pdf` `/__bridge` 反向代理）；干净 VM 安装/卸载未执行 |
+| 服务打包 | ✅ `Build-Package.ps1` 路线：Node SEA、.NET self-contained、PyInstaller onefile；实际产物与体积以构建输出为准 |
+| 安全加固 | ⚠️ token/ACL/日志脱敏/路径守卫已完成；Credential Manager/DPAPI、请求签名、代码签名未做；快照密钥为 scrypt 派生 |
+| Skills / 记忆 / MCP | ⚠️ 内置 Markdown Skills 迁入 `packages/engine/skills/`（随提示注入，无外部导入/签名/权限清单）；SQLite 记忆与 MCP 未实现 |
+| Beta 发布与回滚 | ⚠️ 0.2.0 为未发布草稿；未 bump 版本、未 tag、未 push；回滚靠撤销/重做与安装 journal |
 
 ---
 
-## 与原计划的偏差记录
+## 已删除、不要再引用的旧路径
 
-| 偏差 | 原因 | 影响 |
-|---|---|---|
-| 证书只导出 PFX，不导出 PEM 私钥 | Windows PowerShell 5.1 的 RSACng 无 `ExportPkcs8PrivateKey`/`ExportRSAPrivateKey` | Vite 改用 `{ pfx, passphrase }`，行为等价 |
-| 受信任根默认不自动导入 | 导入 Root 会弹 Windows 安全确认，无人值守时永久阻塞 | 提供 `-Trust` 开关与手动安装说明 |
-| .NET SDK 装在仓库内 `.tools/dotnet` | 系统未安装 SDK | 通过 `.tools/dotnet/dotnet.exe` 调用；`.tools/` 已 gitignore |
-| 纯逻辑包不 import office-js | 让核心逻辑可在 Node 下用 vitest 测试 | 适配器全部下沉到 `apps/addin/src/office/` |
+以下路径在 M2 清理/重构后已不存在，历史文档或旧笔记若引用它们均属过期：
+
+- `packages/extensions/`（Skills 解析/内置内容迁入 `packages/engine/skills/`；SQLite 记忆、MCP Client 从未落地）
+- `rules/`、`packages/intel/src/rules/`、`packages/intel/src/anchor/`、`packages/intel/src/verification/`、`packages/intel/src/budget/`
+- `packages/engine/src/transaction/`、`packages/engine/src/router/`、`packages/engine/src/capability/`、`packages/engine/src/agent/agentLoop.ts`、`packages/engine/src/settings/`
+- `packages/tools/src/ports/`、`packages/tools/src/pipeline/`（执行管线与端口已由 `packages/engine` 吸收；tools 只保留规范/注册/校验/快照存储）
+
+原始计划文本 `development-plan.md` 保留作历史基线，其中提到的上述模块属于“最初计划”，不代表当前存在。

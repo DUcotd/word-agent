@@ -70,6 +70,7 @@ function findPython() {
   const candidates = [
     process.env.WORDAGENT_PYTHON,
     "D:\\miniforge3\\python.exe",
+    process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Programs", "Python", "Python313", "python.exe") : null,
     process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, "Programs", "Python", "Python312", "python.exe") : null,
   ].filter(Boolean);
   for (const candidate of candidates) {
@@ -112,6 +113,8 @@ console.log("=".repeat(62));
 
 const tests = totalTests(results[0].stdout);
 const probePassed = (results[1].stdout.match(/✓/g) ?? []).length;
+// 冒烟脚本自身会按实际执行的 check 打印 ✓；不写死项数，避免加减检查后这里过期。
+const smokePassed = (results[4].stdout.match(/✓/g) ?? []).length;
 // unittest 把 "Ran N tests" 写到 stderr，所以两个流都要扫。
 const pythonRan = (results[3].stdout + results[3].stderr).match(/Ran (\d+) tests/);
 const rows = [
@@ -121,7 +124,7 @@ const rows = [
     ok: results[1].code === 0,
     detail: results[1].code === 0 ? `${probePassed} 个守卫有效` : "有守卫抓不到坏例子",
   },
-  { name: "构建", ok: results[2].code === 0, detail: "8 个包" },
+  { name: "构建", ok: results[2].code === 0, detail: "共享包与两个应用" },
   {
     name: "Python 服务测试",
     ok: results[3].code === 0,
@@ -130,7 +133,7 @@ const rows = [
   {
     name: "端到端冒烟",
     ok: results[4].code === 0,
-    detail: results[4].code === 0 ? "10 项" : "见下方输出",
+    detail: results[4].code === 0 ? `${smokePassed} 项检查通过` : "见下方输出",
   },
   {
     name: "Word 内加载证据",
@@ -158,8 +161,8 @@ if (failed.length > 0) {
 console.log("\n结论：全部通过。");
 console.log("");
 console.log("未包含在本表里的检查：");
-console.log("  · C# WordBridge 测试 —— 本环境 .NET 无法创建配置目录，跑不起来（不是通过）");
-console.log("  · benchmark 用例 —— 需要真实 Word 宿主，长期跳过");
+console.log("  · C# WordBridge / Host 测试 —— 单独运行 tools/dev/Test-Services.ps1（本表不运行 .NET 测试，不是通过）");
+console.log("  · benchmark 用例 —— 需要真实 Word 宿主；当前 0/26 已执行、26 跳过，结论 unverified（不等于通过，见 benchmarks/reports/latest.md）");
 console.log("");
 console.log("提示：Word 内加载证据只证明「加载并运行过」，不证明每块 UI 显示正确——");
 console.log("      那需要有人在 Word 里看一眼。");

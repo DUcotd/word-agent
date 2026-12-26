@@ -2,6 +2,51 @@
 
 本文件记录对外构建的版本变更、修复与破坏性变更。
 
+## [0.2.0] — 2026-12-26（草稿，未发布）
+
+> **状态：草稿 / 未发布。** 根 `package.json` 仍为 0.1.0；版本号、tag、zip 与最终发布条目由 Lead 收口。
+> 发布验证状态与未执行项见 [docs/engineering/RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md)。
+
+### 概要（M1–M4 草稿）
+
+- **M1 规范文档指纹 `doc-fp-v1`**：TS（`packages/protocol/src/fingerprint.ts`）与 C#（`services/word-bridge/Com/DocumentResolver.cs`）共用同一契约与测试向量 `packages/protocol/vectors/doc-fp-v1.json`；诊断页新增文档指纹跨端对拍探针 `doc.fingerprintCrossCheck`。
+  - 已知限制：真实 Word 会话中 .NET Bridge 的 ROT 枚举看不到会话，`/sessions` 为空，跨端对拍不可用（报告如实为 unavailable）。
+- **M2 共享编排内核 `@word-agent/engine`**：把原先在 addin 中的计划构建/授权/影响/对照、策略闸门、上下文预算与检索、工具循环、文档对话、计划执行与回滚、Skills 吸收进共享包；addin 只保留 UI、控制器/钩子、Office.js/OOXML 适配器与薄接线。
+  - 清理：移除 `packages/extensions`、`rules/`，以及 intel 的 Anchor Resolver / Verification / contextBudgeter / rules、engine 的旧 AgentLoop / CapabilityRegistry / ToolRouter / TransactionManager / settings、tools 的旧执行管线与端口；相关旧实现与无主测试一并删除。
+- **M3 控制器与 DOM 行为测试**：ChatPanel、EditPlanCard、OperationLog、SettingsPanel、ConversationList、DiagnosticsPanel 与 App 启动的 IO 编排迁入 `apps/addin/src/controllers/` 与 `hooks/`；组件只负责渲染并调用 controller；新增 jsdom 组件/控制器行为测试与 `architecture.test.ts` 架构边界守卫。
+- **M4 发布链路与对账（修复项草稿，最终条目与验证由 Lead 收口）**：
+  - Host 健康探测改用 `bridge.port`（原误读 `word-bridge.port`），缺失/过期端口文件进入 `Degraded` 而非静默健康；安装布局自动识别（`install.json` / `host\WordAgentHost.exe` / `addin` + `tools\serve-addin.mjs`）并由 Host 托管 word-bridge、pdf-analyzer、gateway 与加载项 HTTPS 静态/反向代理服务（`serve-addin.mjs`；`/__gw`、`/__pdf`、`/__bridge`）；安装布局 gateway 端口解析 `WAI_GATEWAY_PORT` → 5178（忽略 `PORT`）并同步传给 gateway.exe 与 `serve-addin --gateway-port`。
+- Host 自动重启修复：日志 `StreamWriter` 以前从不释放，Windows 下每次重启都因“文件正被另一进程使用”失败；现在重启前关闭、重启后重新打开（`ServiceSupervisorTests` 覆盖）。
+- 定向测试：Host 18 通过（9 `ServiceCatalogTests` + 9 `ServiceSupervisorTests`，控制台 runner 无 NuGet）、`serve-addin.test.mjs` 10 通过；完整 `Test-Services.ps1` 未整跑（会重建运行中的 WordBridge.exe），真实 `Install.ps1`/`Uninstall.ps1` 未运行。
+  - COM 部分写入/超时：已确认的 partial 写入按实际生效步数回滚；超时/结果未知不猜测撤销，返回需人工核对的错误（reconcile）。
+  - 段落索引对齐：`/doc/format`、`/doc/measure` 及 `/doc/omath` 结果使用 **1-based** `Paragraphs.Item` 索引，addin 客户端在调用处 `+1`、读回 `-1`（锚点 `p_N` 保持 0-based）；契约与 README 已注明。
+  - 诊断的 `ComBridge.*` 能力不再仅凭可达性判定为 available（区分 `staThread`/降级）。
+  - 文档对账：重写 README、AGENTS、TESTING、HOW-TO-USE、ENVIRONMENT、PROGRESS、PHASE-PLAN、INTERFACES、ADR-0008、SECURITY-CHECKLIST、服务/安装/benchmark README 与 `tools/dev` 验证脚本；删除旧路径、已移除包、过期计数与体积；benchmarks 如实标注 0/26 `unverified`。
+
+### 破坏性变更 / 升级注意（草案）
+
+- 删除 `@word-agent/extensions`、`rules/` 及旧 `@word-agent/intel` 的 Anchor Resolver / Verification / contextBudgeter / rules 导出；旧导入需改到 `@word-agent/engine` 或删除。
+- 旧引擎类 `AgentLoop`、`CapabilityRegistry`、`ToolRouter`、`TransactionManager`、旧 settings 导出已删除；编排入口见 [M2-KERNEL-API.md](docs/engineering/M2-KERNEL-API.md)。
+- 文档指纹统一为 `doc-fp-v1:<64hex>`（替换旧 `sha256:` / `wai-fingerprint-v1` 等互不兼容算法）；旧指纹不再被接受。
+- `@word-agent/tools` 主入口不再含执行管线/端口/快照存储；Node 侧的加密快照存储只从 `@word-agent/tools/snapshots` 导入。
+- Word Bridge `/doc/format`、`/doc/measure` 的 `paragraphIndex` / `paragraphIndexes` 与 `/doc/omath` 返回的 `paragraphIndex` 明确为 1-based；直接调用 Bridge 的客户端需自行转换。
+- 快照保留 7 天 / 磁盘上限 2GB 由 `EncryptedSnapshotStore` 默认值控制，旧 Settings 中的 `snapshotRetentionDays` / `snapshotDiskLimitMb` 字段已随旧内核删除。
+
+### 验证状态（截至 2026-12-26，随草稿更新）
+
+| 检查 | 状态 |
+|---|---|
+| M1 指纹向量（TS + C#） | ✅ 通过 |
+| 真实 Word 16.0.20326 任务窗格加载 / 聊天经 Gateway 调模型 / 诊断运行并保存报告 | ✅ 已完成（Word API 探针 available） |
+| M1 真实跨端指纹对拍（经 Bridge） | ⚠️ 不可用：.NET Bridge ROT 枚举看不到会话（已知限制） |
+| M2 计划批准/执行/撤销（真实 Word） | ⚠️ 本次会话未演练 |
+| M4 发布链路定向测试（Host / serve-addin） | ✅ Host 18 通过（9 ServiceCatalog + 9 ServiceSupervisor）、serve-addin 10 通过（2026-12-26，分别运行）；整链/真实安装/真实桌面 Word 未验证 |
+| Benchmark 26 用例 | ❌ 0/26 已执行，26 跳过，结论 `unverified`（不等于通过） |
+| 干净 VM 真实安装/卸载 | ❌ 未执行 |
+| 版本号 / tag / push | ❌ 未执行（0.2.0 草稿，根版本仍 0.1.0；未 push） |
+
+---
+
 ## [Unreleased] — 0.1.0
 
 **顺带：连接超时自动重试一次**

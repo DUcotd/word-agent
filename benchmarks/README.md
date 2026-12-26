@@ -2,6 +2,13 @@
 
 独立 Benchmark 子项目（计划第 8 章）。**不依赖产品运行时代码**，只依赖 `@word-agent/protocol` 的类型与 `yaml`。
 
+## 当前状态（截至 2026-12-26）
+
+- 最新报告 `reports/latest.md` / `reports/latest.json`（由 `pnpm bench` 重新生成）：**26 个用例全部跳过（`skipped: no-word-host`），实际执行 0，通过 0，失败 0，结论 `unverified`**。
+- `unverified` **不等于通过**；在配置真实 Word 宿主并实际执行全部用例之前，0.2.0 发布说明必须保留「benchmarks 0/26 未验证」。
+- 刷新方式：设置 `WAI_BENCH_HOST_URL`（真实 Word 中运行的宿主的 URL）与 `WAI_BENCH_HOST_TOKEN`，再运行 `pnpm bench`。没有宿主时命令按约定以退出码 2 结束，并写出 `unverified` 报告。
+- `reports/` 下的 `latest.json` / `latest.md` 被 `.gitignore` 忽略，不入库；以上数字来自本次实跑输出。
+
 ## 目录
 
 | 路径 | 说明 |

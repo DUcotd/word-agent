@@ -20,10 +20,12 @@ installer/
   Uninstall.ps1            卸载 + 无残留验证
   Build-Package.ps1        产出 dist-package/ 与 dist-package-<版本>.zip
   README.md                本文件
-  SECURITY-CHECKLIST.md    对照计划第 9 章的安全自查
   lib/Common.ps1           公共模块（日志 / journal 回滚 / 前置检查 / 证书 / JSON）
   package/
-    serve-addin.mjs        打包后用的加载项静态 HTTPS 服务（127.0.0.1，含路径穿越防护）
+    serve-addin.mjs        打包后用的加载项 HTTPS 服务：静态文件 + /__gw、/__pdf、/__bridge 同源反向代理
+                           （仅 127.0.0.1；含路径穿越防护、CSP、代理目标白名单；M4 起由 Host 托管）
+    serve-addin.test.mjs   代理/路径/CSP 测试（node --test）
+    test-fixtures/         上述测试用证书与静态文件
     gateway-sea-entry.mjs  Gateway 的 SEA/bundle 入口
   security/
     Set-Acl.ps1            把 %LOCALAPPDATA%\WordAgent 的 ACL 收紧到当前用户
@@ -77,6 +79,19 @@ powershell -ExecutionPolicy Bypass -File installer\Install.ps1 -NoStart
 | 8 | 开机自启（可选） | `HKCU\...\CurrentVersion\Run\WordAgentHost` | ✅ 删除值 |
 | 9 | 收紧 ACL | `%LOCALAPPDATA%\WordAgent` | ⚠️ 不还原（放宽 ACL 无意义） |
 
+**M4 起安装后的服务托管**：安装最后一步启动（或以 `-NoStart` 安装后手动启动）`WordAgentHost --tray`。Host 在安装布局下默认托管：
+
+- `word-bridge`、`pdf-analyzer`、`gateway`（打包的 `gateway.exe`；安装布局端口解析为 `WAI_GATEWAY_PORT` → 5178，**忽略环境 `PORT`**，Host 把同一端口传给 `gateway.exe` 并通过 `--gateway-port` 传给 `serve-addin`，三方一致）；
+- 加载项服务：`node <AppDir>\tools\serve-addin.mjs --root <AppDir>\addin --port <AddinPort> --pfx <AppDir>\certs\localhost.pfx --state-dir <state> --gateway-port <port>`，
+  默认监听 `https://127.0.0.1:3443`（`-AddinPort` 写入清单与 `install.json` 的 `addinPort`，Host 用 `WORDAGENT_ADDIN_PORT` 可覆盖），
+  提供静态文件并把 `/__gw`、`/__pdf`、`/__bridge` 同源代理到 127.0.0.1 上的 Gateway / PDF Analyzer / Bridge（Bridge 端口每次从 `bridge.port` 读取）。
+
+Host 的安装布局判定：存在 `<AppDir>\install.json`，或存在 `<AppDir>\host\WordAgentHost.exe`，或同时存在 `<AppDir>\addin` 与 `<AppDir>\tools\serve-addin.mjs`。
+卸载时的进程识别覆盖 `WordAgentHost`、`WordBridge`、打包的 `gateway.exe` 与 `wordagent-pdf-analyzer.exe`（路径/命令行位于 InstallDir 下）以及 `node ... serve-addin.mjs`，验证时还会断言 `https://127.0.0.1:<addinPort>/healthz` 不再响应（`-KeepProcesses` 时跳过）。
+
+> 该安装布局链路由定向测试覆盖（host 18 个测试 = 9 ServiceCatalog + 9 ServiceSupervisor；`serve-addin.test.mjs` 10 个测试）；
+> **`Install.ps1` / `Uninstall.ps1` 未实际运行，干净 VM 与真实桌面 Word 均未验证**（见第 6、7 节）。
+
 ### 2.4 回滚机制
 
 每个有副作用的步骤都会写入 `%LOCALAPPDATA%\WordAgent\install-journal.json`。
@@ -118,8 +133,9 @@ powershell -ExecutionPolicy Bypass -File installer\Uninstall.ps1 -PurgeData -Rem
 
 1. **注册表**：`WEF\Developer` 下是否还有值指向本安装目录；`Run` 键是否还有 `WordAgentHost`；
 2. **目录**：程序目录、开始菜单快捷方式、`-PurgeData` 时的数据目录；
-3. **进程**：`WordAgentHost` / `WordBridge` / 命令行含本产品路径的 `node`；
-4. 清理 `install-journal.json`（卸载成功后不应再留下可回滚记录）。
+3. **进程**：`WordAgentHost` / `WordBridge` / 位于安装目录下的 `gateway.exe` 与 `wordagent-pdf-analyzer.exe` / `node ... serve-addin.mjs`（`Get-WordAgentProcesses` 按服务脚本名或 InstallDir 下的路径匹配，不泛匹配任意 node）；
+4. **加载项服务**：断言 `https://127.0.0.1:<addinPort>/healthz` 不再响应（`-KeepProcesses` 时跳过）；
+5. 清理 `install-journal.json`（卸载成功后不应再留下可回滚记录）。
 
 ## 4. 打包
 
@@ -214,9 +230,10 @@ powershell -ExecutionPolicy Bypass -File installer\Install.ps1 -Force
 ### 6.3 使用
 
 - [ ] 启动 Word，功能区出现 "Word Agent" 组与两个按钮
-- [ ] 点击"打开 Word Agent"，任务窗格加载（**无证书告警**）
-- [ ] 点击"诊断"，诊断页能跑出能力矩阵
-- [ ] 任务管理器里 `WordAgentHost.exe`、`WordBridge.exe`、`wordagent-pdf-analyzer.exe` 在运行
+- [ ] 点击"打开 Word Agent"，任务窗格加载（**无证书告警**；来源为 `https://localhost:3443` 或安装时指定的 `-AddinPort`）
+- [ ] `https://127.0.0.1:3443/healthz` 返回 200；任务窗格聊天经同源代理 `/__gw` 到达 Gateway（不再因 https→http 混合内容被拦）
+- [ ] 点击"诊断"，诊断页能跑出能力矩阵（注意：受限会话/无可见 Word 会话时 `doc.fingerprintCrossCheck` 可能 unavailable，见 `docs/engineering/TESTING.md`）
+- [ ] 任务管理器里 `WordAgentHost.exe`、`WordBridge.exe`、`wordagent-pdf-analyzer.exe`、`gateway.exe` 与加载项 node 服务在运行
 - [ ] `%LOCALAPPDATA%\WordAgent\logs` 有日志且**不含文档正文**
 - [ ] 关闭 Word 后重新打开，任务窗格仍可用（服务由 Host 托管，不需要手动启动）
 
@@ -226,7 +243,8 @@ powershell -ExecutionPolicy Bypass -File installer\Install.ps1 -Force
 - [ ] `Uninstall.ps1` 退出码 0，最后打印"卸载完成（已验证无残留）"
 - [ ] 注册表 `WEF\Developer` 无本产品值；`Run` 无 `WordAgentHost`
 - [ ] 程序目录已删除；用户数据（会话/设置）**仍在**
-- [ ] 无残留进程
+- [ ] 无残留进程（含 `gateway.exe`、`wordagent-pdf-analyzer.exe`、`node ... serve-addin.mjs`）
+- [ ] `https://127.0.0.1:3443/healthz` 不再响应（无残留加载项服务）
 - [ ] 再跑一次 `Uninstall.ps1`：幂等，不报错
 - [ ] `Uninstall.ps1 -PurgeData -RemoveCert` 后数据目录与证书也消失
 
@@ -240,7 +258,7 @@ powershell -ExecutionPolicy Bypass -File installer\Install.ps1 -Force
 
 | 项 | 状态 | 原因 |
 |---|---|---|
-| 真机安装/卸载验证 | ❌ 未做 | 本机受管环境，写注册表与导入受信任根无法自动化验证 |
+| 真机安装/卸载验证（含 M4 托管链路） | ❌ 未做 | 本机受管环境，写注册表与导入受信任根无法自动化验证；release-chain-m4 **未实际运行 `Install.ps1` / `Uninstall.ps1`**（只跑了定向构建/测试），M4 改动的 Host 健康探测、加载项服务/反向代理与卸载进程清理需在干净 VM 与真实桌面 Word 复验 |
 | MSI 安装包 | ❌ 未做 | 需要 WiX 工具链与代码签名证书；当前用 PowerShell 脚本替代，结构可映射 |
 | 代码签名（exe/ps1/zip） | ❌ 未做 | 无代码签名证书；`SHA256SUMS.txt` 只能防传输损坏，不能防篡改 |
 | 增量升级与就地回滚 | ❌ 未做 | 当前是覆盖式升级 + 卸载后重装 |

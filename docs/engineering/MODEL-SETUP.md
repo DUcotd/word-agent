@@ -1,7 +1,7 @@
 # 模型接入配置
 
 > 记录本机已配置的模型服务，以及如何验证它是否支持 Agent 工作流。
-> 最后更新：2026-12-02
+> 最后更新：2026-12-26
 
 ---
 
@@ -38,7 +38,7 @@
 | 字段 | 值 |
 |---|---|
 | Gateway 地址 | `http://127.0.0.1:5178` |
-| Gateway Token | `Get-Content "$env:LOCALAPPDATA\WordAgent\gateway.token"` |
+| Gateway Token | `Get-Content "$env:LOCALAPPDATA\WordAgent\gateway.token"`（状态目录回退时在 `WORDAGENT_STATE_DIR` 或 `%TEMP%\WordAgent`） |
 | Provider ID | `sheapi` |
 | 模型 | `deepseek-v4-pro` |
 
@@ -64,25 +64,23 @@ node tools/dev/probe-function-calling.mjs deepseek-v4-pro
 
 ## 端到端验证（真实工具定义）
 
-用**真实的 Word 工具**（从 `@word-agent/tools` 取，不是玩具工具）跑一次：
+先启动 Gateway，并注册好一个支持 Function Calling 的 Provider，然后：
 
 ```powershell
-node tools/dev/e2e-tool-call.mjs
+pnpm smoke
 ```
 
-预期输出：
+`tools/dev/Smoke-Test.mjs` 会真实经过 Gateway 鉴权 → Provider → 上游 SSE → 工具调用解析，
+使用的工具定义是 `search_text`（与产品工具同名同参数）；全部通过时输出「全部通过。」
 
-```
-tools exposed: get_outline, read_paragraphs, search_text, format_text, set_superscript
-http=200
---- 事件类型 ---
-start, delta, usage, tool-call, done
---- 工具调用 ---
-  get_outline {}
-    → 参数是合法 JSON
+若只想单独看模型是否会发工具调用而不经过 Gateway，可用：
+
+```powershell
+$env:WAI_API_KEY = '<你的密钥>'
+node tools/dev/probe-function-calling.mjs deepseek-v4-pro
 ```
 
-说明模型拿到真实工具清单后能正确选工具、且参数是合法 JSON。
+两者的区别：`pnpm smoke` 验证本机整条网关链路；`probe-function-calling.mjs` 只探测上游是否返回 tool_calls（工具调用）。
 
 ---
 

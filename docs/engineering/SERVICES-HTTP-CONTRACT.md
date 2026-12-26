@@ -3,6 +3,11 @@
 > 所有服务只监听 `127.0.0.1`，端口写入 `%LOCALAPPDATA%\WordAgent\<service>.port`，
 > 鉴权 token 写入 `%LOCALAPPDATA%\WordAgent\<service>.token`（ACL 仅当前用户）。
 > 所有响应为 JSON，字段名 **camelCase**，与 `packages/protocol/src/events.ts` 一致。
+>
+> 状态目录可能回退到 `WORDAGENT_STATE_DIR` 或 `%TEMP%\WordAgent`，以 `/health` 的 `stateDirectory` 为准。
+> **段落索引入参约定（M4 起）**：`/doc/measure`、`/doc/format` 的 `paragraphIndex` / `paragraphIndexes` 是 **1-based**
+> （Word `Paragraphs.Item(index)`，范围 `1..Count`）；任务窗格锚点 `p_N` 是 **0-based**。addin 客户端发请求时 `+1`，
+> 读回 `/doc/measure`、`/doc/omath` 的 `paragraphIndex` 时 `-1`；`/doc/omath` 结果里的 `paragraphIndex` 同样是 1-based。
 
 ## 1. Word Bridge（.NET 10 LTS）
 
@@ -27,7 +32,7 @@
 ```json
 [{ "documentId": "d_1a2b", "fullName": "C:\\docs\\thesis.docx", "saved": true, "readOnly": false,
    "windowHwnd": "0x00120A3C", "wordInstanceId": "w_7f3c", "paragraphCount": 842,
-   "fingerprint": "sha256:..." }]
+   "fingerprint": "doc-fp-v1:<64 位小写 hex>" }]
 ```
 
 ### POST /sessions/bind
@@ -37,16 +42,19 @@
 ```json
 { "method": "path" | "fingerprint" | "user-confirmed",
   "fullName": "C:\\docs\\thesis.docx",
-  "fingerprint": "sha256:...",
+  "fingerprint": "doc-fp-v1:<64 位小写 hex>",
   "documentId": "d_1a2b",
   "officeSessionId": "s_9f2a" }
 ```
 
-响应 200：`{ "documentId": "...", "fullName": "...", "windowHwnd": "...", "paragraphCount": 842, "fingerprint": "sha256:..." }`
+响应 200：`{ "documentId": "...", "fullName": "...", "windowHwnd": "...", "paragraphCount": 842, "fingerprint": "doc-fp-v1:<64 位小写 hex>" }`
 响应 409：`{ "code": "AmbiguousDocument", "message": "...", "detail": { "candidates": [ ... ] } }`
 **无法唯一确定时必须 409，绝不写入。**
 
 ### POST /doc/measure
+
+`paragraphIndexes` 为 **1-based** Word 段落索引（`1..Count`）。响应中的 `paragraphIndex` 原样回显 1-based；
+addin 客户端映射回 `p_<paragraphIndex-1>`（0-based）。
 
 ```json
 { "documentId": "d_1a2b", "operationKey": "op_uuid", "paragraphIndexes": [12, 40, 77] }
@@ -59,14 +67,17 @@
 
 ### POST /doc/format
 
+`paragraphFormat[].paragraphIndex` 为 **1-based** Word 段落索引（`1..Count`）；无 `paragraphFormat` 时只处理表格行。
+addin 客户端对 layout 写入的每个 `p_N` 发送 `paragraphIndex = N + 1`。
+
 ```json
 { "documentId": "d_1a2b", "operationKey": "op_uuid", "dryRun": false,
-  "expectedFingerprint": "sha256:...",
+  "expectedFingerprint": "doc-fp-v1:<64 位小写 hex>",
   "paragraphFormat": [{ "paragraphIndex": 12, "pageBreakBefore": true, "keepWithNext": true }],
   "tableRowFormat": [{ "tableIndex": 0, "rowIndex": 2, "allowBreakAcrossPages": false }] }
 ```
 
-响应：`{ "ok": true, "applied": 3, "rejectedCount": 0, "changedNodes": ["p_12","t0r2"], "observedFingerprint": "sha256:..." }`
+响应：`{ "ok": true, "applied": 3, "rejectedCount": 0, "changedNodes": ["p_12","t0r2"], "observedFingerprint": "doc-fp-v1:<64 位小写 hex>" }`
 
 **字段别名**：`paragraphs` / `tableRows` 是历史写法，服务端仍接受（避免"字段名对不上"
 变成用户眼里的"排版功能坏了"），但**两个别名同时出现时直接 400**——不替调用方猜用哪一份。
@@ -104,6 +115,8 @@
 ```
 
 响应：`{ "equations": [{ "index": 0, "paragraphIndex": 55, "linearText": "E=mc^2", "type": "OMML" }] }`
+
+`paragraphIndex` 为 **1-based**（与 `/doc/format`、`/doc/measure` 一致）；addin 读回时 `-1` 映射为 `p_N`。
 
 ### POST /doc/save-copy
 

@@ -1,6 +1,8 @@
 # Phase 0 真机验证报告
 
-**状态：** 🚧 部分完成 —— COM 能力已真机验证；Office.js 能力需在 Word 内运行诊断页
+> **历史报告（2026-12-02）**：保留当时的真机证据与待验证项，未改写结论。之后的进展（2026-12-26 真实 Word 任务窗格加载、聊天与诊断已跑通；M1 跨端对拍因 Bridge ROT 为空不可用；benchmark 0/26 unverified；干净 VM 未执行）以 [TESTING.md](engineering/TESTING.md) 与 [RELEASE-0.2.0.md](engineering/RELEASE-0.2.0.md) 为准。
+
+**状态（截至 2026-12-02）：** 🚧 部分完成 —— COM 能力已真机验证；Office.js 能力需在 Word 内运行诊断页
 **日期：** 2026-12-02
 **环境：** Word 16.0.20326.20318 / Windows 10.0.26300 / PowerShell 5.1
 
@@ -167,7 +169,7 @@ Office.js 侧性能（首屏、读取 100 段、页面集合加载）待诊断�
 ## 10. 复现步骤
 
 ```powershell
-cd D:\AI-Projects\office-js-api
+# 在仓库根目录执行（仓库可位于任意目录）
 
 # 1) COM 能力探测（已完成，可复现）
 powershell -ExecutionPolicy Bypass -File tools/phase0/Probe-WordCom.ps1

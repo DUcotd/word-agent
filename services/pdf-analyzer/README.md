@@ -6,7 +6,7 @@ Word 专业文档 AI Agent 的**版面视觉分析**本地服务。只处理磁�
 ## 1. 运行
 
 ```powershell
-# 依赖：Python 3.14（D:\miniforge3\python.exe）+ PyMuPDF 2.1，均已就绪
+# 依赖：Python 3.11+ 与 PyMuPDF（本机实测 Python 3.14 + PyMuPDF 2.1；其他机器可用 WORDAGENT_PYTHON 指定解释器）
 cd services\pdf-analyzer
 & D:\miniforge3\python.exe -m pdf_analyzer --port 0
 ```
@@ -143,13 +143,15 @@ Invoke-RestMethod -Uri "http://127.0.0.1:$port/analyze" -Method POST -Headers $h
 
 ## 6. 测试
 
+推荐在仓库根运行 `powershell -ExecutionPolicy Bypass -File tools/dev/Test-Services.ps1`（会同时构建/测试 .NET 服务）。单跑 Python 测试：
+
 ```powershell
 cd services\pdf-analyzer
-& D:\miniforge3\python.exe run_tests.py
+& D:\miniforge3\python.exe run_tests.py   # 本机示例；其他机器用装有 PyMuPDF 的解释器
 ```
 
 - 使用标准库 `unittest`（目标环境**未安装 pytest**，故自带 `run_tests.py` 入口）。
-- **51 个用例全部通过**，覆盖：真实 PDF 几何分析、页眉页脚分离、表格边框聚类、图片块、
+- **截至 M3（2026-12-26）57 个用例全部通过**；数量会随测试补充变化，以 `Test-Services.ps1` 输出为准。覆盖：真实 PDF 几何分析、页眉页脚分离、表格边框聚类、图片块、
   留白分类、diff、路径守卫、Origin/token/时间戳/nonce 鉴权、CORS 预检、真实 HTTP 服务端到端。
 - fixture 全部由 PyMuPDF **现场生成**（`tests/pdf_fixtures.py`），不提交二进制，也不用 mock bbox。
 

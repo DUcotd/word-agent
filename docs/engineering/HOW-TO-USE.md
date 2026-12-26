@@ -1,7 +1,7 @@
 # 如何使用
 
 > 操作手册。设计说明见 [PHASE-PLAN.md](PHASE-PLAN.md)，环境约束见 [ENVIRONMENT.md](ENVIRONMENT.md)。
-> 所有命令在仓库根目录执行：`cd D:\AI-Projects\office-js-api`
+ > 所有命令在仓库根目录执行（下文路径均相对仓库根目录；仓库可克隆在任意位置）。
 
 ---
 
@@ -29,9 +29,11 @@
 
 ## 一、首次准备（只做一次）
 
-```powershell
-cd D:\AI-Projects\office-js-api
+ 前置条件：Windows 10/11 + Microsoft 365 Word 桌面版、Node.js 24、pnpm（版本见 `package.json` 的 `packageManager`）。
+ 只有用到 PDF Analyzer 时才需要 Python 3.11+ 与 PyMuPDF；只有手动源码运行或测试 .NET 服务时才需要 .NET 10 SDK
+（优先仓库内 `.tools/dotnet`，否则系统 `dotnet`；详见 [ENVIRONMENT.md](ENVIRONMENT.md)）。
 
+```powershell
 pnpm install                 # 装依赖
 pnpm build:packages          # 构建共享包（addin 依赖它们）
 
@@ -90,6 +92,7 @@ powershell -ExecutionPolicy Bypass -File tools/dev/Start-Dev.ps1 -ShowToken
 
 ```powershell
 Get-Content "$env:LOCALAPPDATA\WordAgent\gateway.token"
+ # 状态目录回退时在 %TEMP%\WordAgent 或 WORDAGENT_STATE_DIR 下
 ```
 
 > 不填这一步会怎样：任务窗格的检查清单会显示「访问令牌 ✕」，
@@ -233,10 +236,12 @@ Invoke-RestMethod -Uri 'http://127.0.0.1:5178/v1/providers' -Method POST `
 
 边栏 → **诊断** → 运行。会探测：
 
-- 17 项要求集（WordApi 1.1–1.9 / Desktop 1.1–1.5 / HiddenDocument）
-- 6 项实测能力（Range.pages、Word.Page、Window、Document.undo…）
+ - 要求集矩阵（WordApi 1.1–1.9 / WordApiDesktop 1.1–1.5 / WordApiHiddenDocument）
+ - 实测能力探针（Range.pages、Word.Page、Window、Document.undo…）
 - 性能基线（首屏、读取 100 段、页面集合加载）
 - `getFileAsync(Pdf)` 与 `getFileAsync(Compressed)`
+ - 文档指纹跨端对拍（`doc.fingerprintCrossCheck`）：需要 Bridge `/sessions` 能看到当前 Word 会话；
+   受限会话中 .NET Bridge 的 ROT 枚举为空时该探针会如实显示 unavailable（已知限制，不是通过）
 
 想自动收集报告：
 
@@ -265,7 +270,7 @@ powershell -ExecutionPolicy Bypass -File tools/dev/Start-PdfAnalyzer.ps1
 | 字段 | 值 |
 |---|---|
 | 地址 | `http://127.0.0.1:5180`（默认值，已预填） |
-| Token | `%LOCALAPPDATA%\WordAgent\pdf-analyzer.token` 的内容 |
+ | Token | `%LOCALAPPDATA%\WordAgent\pdf-analyzer.token` 的内容（状态目录回退时在 `%TEMP%\WordAgent` 或 `WORDAGENT_STATE_DIR` 下） |
 
 填完点「重新检测」，状态变绿即可用。之后：
 
@@ -293,12 +298,15 @@ AI 会导出 PDF → 交给服务逐页量几何 → **只把有问题的页**�
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools/dev/Invoke-Dotnet.ps1 build services/word-bridge/WordBridge.csproj
 
-$env:WORDAGENT_STATE_DIR = "$env:LOCALAPPDATA\WordAgent"
-$env:DOTNET_ROOT = "D:\AI-Projects\office-js-api\.tools\dotnet"
-.\services\word-bridge\bin\Debug\net10.0\WordBridge.exe
+ # 仅当使用仓库内置 SDK 时需要；系统已装 .NET 10 可省略
+ $env:DOTNET_ROOT = (Join-Path (Get-Location) '.tools\dotnet')
+ # 开发时 Vite 的 /__bridge 代理指向 5181；也可不带参数启动（随机端口写入 bridge.port）
+ .\services\word-bridge\bin\Debug\net10.0\WordBridge.exe --Bridge:Port 5181
 ```
 
-把 `bridge.port` / `bridge.token` 填进设置的 Word Bridge 区域。
+ 把 `http://127.0.0.1:<端口>` 与 `bridge.token` 填进设置 → 本地增强服务 → Word Bridge。
+ 端口取自状态目录的 `bridge.port`（`%LOCALAPPDATA%\WordAgent`，回退时 `%TEMP%\WordAgent` 或 `WORDAGENT_STATE_DIR`）；
+ 按上面的开发命令启动时就是 5181。
 
 > ⚠️ 本机是受管沙箱，独立 .NET 进程无法激活 Word，`/sessions` 会返回空数组。
 > 在普通桌面会话下才能拿到真实数据。
@@ -317,6 +325,8 @@ $env:DOTNET_ROOT = "D:\AI-Projects\office-js-api\.tools\dotnet"
 | 计划卡片批准后没变化 | 看卡片下方的执行结果；失败会写明停在哪一步 |
 | `ProviderNotFound` 但已注册 | Gateway 重启后 providers.json 位置变了，检查 `WORDAGENT_STATE_DIR` |
 | Gateway 起不来 EPERM | 状态目录不可写 → 设 `WORDAGENT_STATE_DIR` |
+ | Word Bridge 显示连不上 / `/sessions` 为空 | dev 时确认用了 `--Bridge:Port 5181` 或设置里填的是 `bridge.port` 的实际端口；受限会话中 ROT 枚举为空是已知限制 |
+ | 诊断里 `doc.fingerprintCrossCheck` 显示 unavailable | 同受限会话限制：Bridge `/sessions` 看不到 Word 会话，无法跨端对拍 |
 
 ---
 
