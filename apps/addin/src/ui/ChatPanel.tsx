@@ -50,7 +50,7 @@ const useStyles = makeStyles({
 });
 
 /** 这些错误码意味着模型配置没弄好，额外给一个“打开设置”入口。 */
-const MODEL_SETUP_ERRORS = new Set(["Unauthorized", "ProviderNotFound", "SecretMissing", "UpstreamUnauthorized", "OriginNotAllowed"]);
+const MODEL_SETUP_ERRORS = new Set(["Unauthorized", "ProviderNotFound", "SecretMissing", "UpstreamUnauthorized", "OriginNotAllowed", "VendorConsentRequired"]);
 
 const EXAMPLES = [
   { prompt: "chat.suggest.summary", title: "chat.task.summary", detail: "chat.task.summaryDetail", Icon: DocumentBulletList20Regular },

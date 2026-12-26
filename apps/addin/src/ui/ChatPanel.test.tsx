@@ -727,8 +727,9 @@ describe("ChatPanel 外发确认（DOM 行为）", () => {
     const user = userEvent.setup();
     mocks.checkGatewayConnection.mockResolvedValue({ status: "ready", provider: mocks.remoteProvider });
     const doc = makeDocument({ nodes: [makeNode("p_0", "正文。")] });
+    const onOpenSettings = vi.fn();
     const { container, getState } = renderPanel({
-      props: { readDocument: vi.fn(async () => doc) },
+      props: { readDocument: vi.fn(async () => doc), onOpenSettings },
       state: { settings: makeSettings() },
     });
     await sendText(user, "你好呀");
@@ -747,6 +748,11 @@ describe("ChatPanel 外发确认（DOM 行为）", () => {
     const alert = container.querySelector(".wa-chat-feed [role=alert]")!;
     expect(alert.textContent).toContain(t("chat.consentNeeded", { target: mocks.remoteProvider.baseUrl }));
     expect(alert.textContent).toContain(t("err.VendorConsentRequired"));
+    // 确认外发是模型配置的一环：错误气泡必须给出「打开设置」入口，不能只让用户猜。
+    const settingsButton = Array.from(container.querySelectorAll("button")).find((button) => button.textContent === t("ready.openSettings"));
+    expect(settingsButton).toBeTruthy();
+    await user.click(settingsButton!);
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
     // 失败回合也要落库（带错误码），重开任务窗格时用户能知道这轮没有发出去。
     await waitFor(() => expect(mocks.appendMessage).toHaveBeenCalledTimes(2));
     const stored = mocks.appendMessage.mock.calls[1]![0] as { entry: { error?: { code: string } } };
