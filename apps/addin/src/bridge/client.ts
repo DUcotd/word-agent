@@ -13,6 +13,20 @@ import { LocalServiceError, requestJson, type LocalServiceAuth } from "./http.js
 
 export type BridgeAvailability = "unknown" | "available" | "unavailable";
 
+/**
+ * GET /health 的响应形状。
+ *
+ * 在 protocol 的 BridgeHealth 之外，Bridge 还会返回 `degradedReason`：
+ * HTTP 活着、STA 线程可能也在，但 COM 探测失败（Word 未安装/未响应/STA 初始化失败）。
+ * 契约里的 ok 始终是 true，所以**不能只看 ok**——降级说明非空同样是不可用。
+ */
+export interface BridgeHealthResponse extends BridgeHealth {
+  /** COM 能力降级说明；null/缺省表示未检测到降级。 */
+  degradedReason?: string | null;
+  staThreadId?: number;
+  listenPort?: number;
+}
+
 export interface BridgeClientOptions {
   baseUrl: string;
   token: string;
@@ -42,9 +56,16 @@ export interface BindResult {
 export interface MeasureRequest {
   documentId: string;
   operationKey: string;
+  /**
+   * 1 基段落下标（Word `Paragraphs.Item(index)` 的 numbering）。
+   *
+   * addin 的锚点 p_N 是 0 基（p_0 是第一段）；调用方必须在发请求前 +1，
+   * 响应里的 paragraphIndex 同样是 1 基，需要 -1 换回 p_N。
+   */
   paragraphIndexes: number[];
 }
 
+/** /doc/measure 的单条结果；paragraphIndex 为 1 基（与请求同一口径）。 */
 export interface MeasureResultEntry {
   paragraphIndex: number;
   pageNumber?: number;
@@ -67,6 +88,7 @@ export interface ExportPdfResult {
 
 /** POST /doc/format 的单段格式项（契约字段名）。 */
 export interface ParagraphFormatChange {
+  /** 1 基段落下标（Word `Paragraphs.Item(index)`）；不是 addin 的 0 基 p_N。 */
   paragraphIndex: number;
   pageBreakBefore?: boolean;
   keepWithNext?: boolean;
@@ -85,6 +107,7 @@ export interface FormatRequestInput {
   operationKey: string;
   /** 只计算不写入（预览）。 */
   dryRun?: boolean;
+  /** 1 基段落下标，见 ParagraphFormatChange.paragraphIndex。 */
   paragraphFormat?: ParagraphFormatChange[];
   tableRowFormat?: TableRowFormatChange[];
   /**
@@ -132,7 +155,7 @@ export class BridgeClient {
   private readonly auth: LocalServiceAuth;
   private availability: BridgeAvailability = "unknown";
   private lastError: string | null = null;
-  private lastHealth: BridgeHealth | null = null;
+  private lastHealth: BridgeHealthResponse | null = null;
 
   constructor(private readonly options: BridgeClientOptions) {
     this.auth = {
@@ -143,7 +166,7 @@ export class BridgeClient {
     };
   }
 
-  get status(): { availability: BridgeAvailability; error: string | null; health: BridgeHealth | null } {
+  get status(): { availability: BridgeAvailability; error: string | null; health: BridgeHealthResponse | null } {
     return { availability: this.availability, error: this.lastError, health: this.lastHealth };
   }
 
@@ -153,23 +176,44 @@ export class BridgeClient {
     if (input.token !== undefined) this.auth.token = input.token;
     this.availability = "unknown";
     this.lastError = null;
+    this.lastHealth = null;
   }
 
   /**
    * 健康检查。永不抛错：失败即降级为 unavailable，并保留错误文案供 UI 显示。
+   *
+   * 可用必须是 `ok === true && staThread === true && 无 degradedReason`：
+   * Bridge 的 /health 在 Word 未安装、Word 未响应或 STA 线程初始化失败时
+   * **仍返回 ok:true**，只把原因写进 degradedReason 或置 staThread=false。
+   * 之前只看 ok，会把这种降级状态报告成「可用」，随后每次 COM 调用都失败/超时。
    */
-  async health(): Promise<{ availability: BridgeAvailability; health: BridgeHealth | null; error: string | null }> {
+  async health(): Promise<{ availability: BridgeAvailability; health: BridgeHealthResponse | null; error: string | null }> {
     try {
-      const health = await requestJson<BridgeHealth>(this.auth, "/health", {
+      const health = await requestJson<BridgeHealthResponse>(this.auth, "/health", {
         timeoutMs: this.options.healthTimeoutMs ?? 3000,
       });
+      if (!health || typeof health !== "object") {
+        this.availability = "unavailable";
+        this.lastHealth = null;
+        this.lastError = "Bridge 返回了无法解析的健康检查响应";
+        return { availability: this.availability, health: null, error: this.lastError };
+      }
       this.lastHealth = health;
-      this.availability = health.ok ? "available" : "unavailable";
-      this.lastError = health.ok ? null : "Bridge 返回 ok=false";
+      const degradedReason = typeof health.degradedReason === "string" ? health.degradedReason.trim() : "";
+      const usable = health.ok === true && health.staThread === true && degradedReason.length === 0;
+      this.availability = usable ? "available" : "unavailable";
+      this.lastError = usable
+        ? null
+        : health.ok !== true
+          ? "Bridge 返回 ok=false"
+          : degradedReason.length > 0
+            ? `Bridge 已降级：${degradedReason}`
+            : "Bridge 的 STA 线程未运行，COM 调用不可用";
       return { availability: this.availability, health: this.lastHealth, error: this.lastError };
     } catch (error) {
       const message = error instanceof LocalServiceError ? error.message : String(error);
       this.availability = "unavailable";
+      this.lastHealth = null;
       this.lastError = message;
       return { availability: "unavailable", health: null, error: message };
     }

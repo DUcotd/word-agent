@@ -158,12 +158,27 @@ function shortName(id: string): string {
   return parts[parts.length - 1] || id;
 }
 
+/**
+ * 操作失败时的错误快照。
+ *
+ * 为什么不是只留 code/message：`requiresReconcile` 是「这次写入结果需要与文档核对」
+ * 的唯一信号（COM 超时/结果未知）；`detail` 里还有桥接层的结构化证据（applied/rejected）。
+ * 之前只拷 code/message 会把它们静默丢掉，界面与回滚就只剩一个笼统的失败。
+ */
+export interface OperationError {
+  code: string;
+  message: string;
+  retryable?: boolean;
+  requiresReconcile?: boolean;
+  detail?: unknown;
+}
+
 /** 单个操作的执行结果。 */
 export interface OperationResult {
   operationId: string;
   tool: string;
   ok: boolean;
-  error?: { code: string; message: string };
+  error?: OperationError;
   durationMs: number;
   /**
    * 这次操作的「成功了但你需要知道」。
@@ -203,6 +218,14 @@ export interface OperationResult {
   partial?: boolean;
   /** 这一步的写入结果未知（写进去了但没有通过读回校验，或写入中途抛错）。 */
   writeUncertain?: boolean;
+  /**
+   * 工具层标记这次失败需要与文档核对（error.requiresReconcile）。
+   *
+   * 与 writeUncertain 分开：已确认写入了 applied 处的部分失败也会带
+   * requiresReconcile（COM 部分生效），但它的写入范围是确定的，照常按
+   * undoSteps 回滚；只有拿不出「确认写入」明细的协调请求才按 writeUncertain 处理。
+   */
+  requiresReconcile?: boolean;
 }
 
 /** 整个计划的执行结果。 */
@@ -601,13 +624,37 @@ export async function executePlan<Ctx extends PlanExecutionContext>(
     const started = Date.now();
     const result = await executeOperation(operation, ctx, spec, runtime, dryRun);
     const data = result.data as
-      | { undoSteps?: number; changedCount?: number; alreadyCount?: number; writeUncertain?: boolean; partial?: boolean }
+      | {
+          undoSteps?: number;
+          changedCount?: number;
+          alreadyCount?: number;
+          writeUncertain?: boolean;
+          partial?: boolean;
+          requiresReconcile?: boolean;
+        }
       | undefined;
+    /*
+     * error.requiresReconcile 是工具层（COM Bridge）发来的「结果未定，先核对」信号：
+     * - 带 data 且明确确认了写入范围的（writeUncertain:false / partial / undoSteps>0），
+     *   按确认数精确回滚（如 COM 部分生效，已确认写入 applied 处）；
+     * - 缺少 data，或 data 里没有任何「确认写入」证据的，无法判断那一步到底写没写，
+     *   只能按 writeUncertain 处理：不猜撤销步数，也不自动回滚
+     *   （撤销栈无法跳过未知的一步，硬退会误伤用户自己的编辑）。
+     */
+    const errorRequiresReconcile = !result.ok && result.error?.requiresReconcile === true;
+    const confirmedWriteData =
+      data?.writeUncertain === false ||
+      data?.partial === true ||
+      (typeof data?.undoSteps === "number" && data.undoSteps > 0);
+    const writeUncertain =
+      !result.ok && (data?.writeUncertain === true || (errorRequiresReconcile && !confirmedWriteData));
+    const requiresReconcile = !result.ok && (errorRequiresReconcile || data?.requiresReconcile === true);
+    const partialWrite = !result.ok && data?.partial === true;
     const wroteSomething =
       result.ok ||
       (typeof data?.undoSteps === "number" && data.undoSteps > 0) ||
-      data?.partial === true ||
-      data?.writeUncertain === true;
+      partialWrite ||
+      writeUncertain;
     const targets = targetAnchorIdsOf(operation.arguments);
     results.push({
       operationId: operation.operationId,
@@ -616,6 +663,8 @@ export async function executePlan<Ctx extends PlanExecutionContext>(
       ...(result.ok ? {} : { error: result.error ?? { code: "Internal", message: "未知错误" } }),
       durationMs: Date.now() - started,
       ...(result.ok || typeof data?.undoSteps === "number" ? { undoSteps: dryRun ? 0 : undoStepsOf(result) } : {}),
+      // 结果未知时不猜撤销步数：即使工具层给了部分步数，也不能保证撤销栈停在对的位置。
+      ...(writeUncertain ? { undoSteps: 0 } : {}),
       // 失败但写过东西时也要带上目标——那是用户唯一能核对"动过哪儿"的线索。
       ...(!dryRun && wroteSomething && targets.length > 0 ? { changedTargets: targets } : {}),
       ...(typeof data?.changedCount === "number" && typeof data.alreadyCount === "number"
@@ -630,8 +679,10 @@ export async function executePlan<Ctx extends PlanExecutionContext>(
        */
       ...(result.warnings && result.warnings.length > 0 ? { warnings: result.warnings } : {}),
       ...(result.verification ? { verification: result.verification } : {}),
-      ...(data?.partial === true ? { partial: true } : {}),
-      ...(data?.writeUncertain === true ? { writeUncertain: true } : {}),
+      // 失败结果显式写出 partial / writeUncertain（false 也写）：调用方不必把「缺字段」
+      // 与「明确没有」混为一谈；只有 requiresReconcile 为真时才出现。
+      ...(result.ok ? {} : { partial: partialWrite, writeUncertain }),
+      ...(requiresReconcile ? { requiresReconcile: true } : {}),
     });
 
     if (!result.ok) {
@@ -646,7 +697,6 @@ export async function executePlan<Ctx extends PlanExecutionContext>(
         | { undoSteps?: number; writeUncertain?: boolean; partial?: boolean; succeeded?: number }
         | undefined;
       const partialSteps = typeof partial?.undoSteps === "number" && partial.undoSteps > 0 ? partial.undoSteps : 0;
-      const writeUncertain = data?.writeUncertain === true;
 
       /*
        * 失败即回滚。
@@ -674,7 +724,7 @@ export async function executePlan<Ctx extends PlanExecutionContext>(
        * 没快照 → 只能靠 Word 撤销栈或手动检查。
        */
       const recovery = writeUncertain
-        ? `请核对文档中刚才的修改位置，确认结果后再提交。${snapshotRef ? recoveryNoteOf(snapshotRef, snapshotNote) : ""}`
+        ? `请核对文档中刚才的修改位置，确认结果后再提交。写入结果未知时未自动撤销${applied > 0 ? `（包括此前已成功的 ${applied} 处）` : ""}，以免误退你之前的编辑。${snapshotRef ? recoveryNoteOf(snapshotRef, snapshotNote) : ""}`
         : rollback === null
         ? "这一步未确认有写入，请核对文档。"
         : rollback.ok

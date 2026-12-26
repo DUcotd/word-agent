@@ -254,13 +254,23 @@ export async function probePageCollection(session: OfficeDocumentSession): Promi
   };
 }
 
-/** COM Bridge 探测。连不上时返回 reachable:false 而不是 null——"探测过但不可达"本身是结论。 */
+/**
+ * COM Bridge 探测。连不上/不可用时返回 reachable:false 而不是 null——
+ * "探测过但不可达"本身是结论。
+ *
+ * 关键区分：HTTP 有响应 ≠ COM 可用。
+ * Bridge 的 /health 在 Word 未安装、Word 未响应或 STA 线程初始化失败时**仍返回 ok:true**，
+ * 只把原因写进 degradedReason 或置 staThread:false。探针必须按
+ * `ok && staThread && 无 degradedReason` 判定，不能只看能不能连上：
+ * 一个降级的 Bridge 去跑 /doc/format 只会超时，甚至把 Result 留在未知状态。
+ */
 export async function probeComBridge(client: BridgeClient | null): Promise<ComBridgeProbeResult | null> {
   if (!client) return null;
   const started = Date.now();
   const health = await client.health();
   const firstCallMs = Date.now() - started;
-  if (health.availability !== "available" || !health.health) {
+  const raw = health.health;
+  if (!raw) {
     return {
       reachable: false,
       healthOk: false,
@@ -273,9 +283,33 @@ export async function probeComBridge(client: BridgeClient | null): Promise<ComBr
       error: health.error ?? "Bridge 不可达",
     };
   }
+
+  const degradedReason = typeof raw.degradedReason === "string" ? raw.degradedReason.trim() : "";
+  const healthy = raw.ok === true && raw.staThread === true && degradedReason.length === 0;
+  if (health.availability !== "available" || !healthy) {
+    return {
+      reachable: false,
+      healthOk: false,
+      // 保留降级实例真实报告的信息（STA 是否存活、Word 版本），便于在报告里定位原因。
+      wordVersion: raw.wordVersion ?? null,
+      wordBuild: raw.wordBuild ?? null,
+      staThread: raw.staThread === true,
+      documentCount: 0,
+      bindingTrials: [],
+      latencyMs: { startup: null, firstCall: firstCallMs, steadyCall: null },
+      error:
+        health.error ??
+        (degradedReason.length > 0
+          ? `Bridge 已降级：${degradedReason}`
+          : raw.ok !== true
+            ? "Bridge 返回 ok=false"
+            : "Bridge 的 STA 线程未运行，COM 调用不可用"),
+    };
+  }
+
   let documentCount = 0;
   let steadyCallMs: number | null = null;
-  let documentFingerprints: Array<{ documentId: string; fingerprint: string }> = [];
+  let documentFingerprints: Array<{ documentId: string; fingerprint: string }> | undefined;
   try {
     const steadyStarted = Date.now();
     const sessions = await client.listSessions();
@@ -283,16 +317,19 @@ export async function probeComBridge(client: BridgeClient | null): Promise<ComBr
     documentCount = sessions.length;
     documentFingerprints = sessions.map((s) => ({ documentId: s.documentId, fingerprint: s.fingerprint }));
   } catch {
+    // 健康检查通过但会话枚举失败：不给 documentFingerprints，能力矩阵据此不把
+    // ComBridge.sessions 标成 available（健康检查没有真的验证过该端点）。
     documentCount = 0;
+    documentFingerprints = undefined;
   }
   return {
     reachable: true,
-    healthOk: health.health.ok,
-    wordVersion: health.health.wordVersion,
-    wordBuild: health.health.wordBuild,
-    staThread: health.health.staThread,
+    healthOk: true,
+    wordVersion: raw.wordVersion ?? null,
+    wordBuild: raw.wordBuild ?? null,
+    staThread: raw.staThread === true,
     documentCount,
-    documentFingerprints,
+    ...(documentFingerprints !== undefined ? { documentFingerprints } : {}),
     // 绑定试验需要用户逐文档确认，Phase 0 不在诊断页自动跑；留空数组如实反映"未执行"。
     bindingTrials: [],
     latencyMs: { startup: null, firstCall: firstCallMs, steadyCall: steadyCallMs },
@@ -382,7 +419,12 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
    * 这两个服务正是 undo/页数/留白测量的降级路径，它们坏了却报"全部可用"，
    * 是最容易误导人的一种结论。
    */
-  const comOk = comBridge !== null && comBridge.reachable && comBridge.healthOk;
+  /*
+   * COM 可用的判定是「可达 + 健康检查通过 + STA 线程存活」，不是只有 reachable。
+   * 一个 HTTP 活着但 COM 已降级/STA 已死的 Bridge 必须标成 unavailable：
+   * 否则能力矩阵会把依赖它的工具放给模型，随后每次都超时或进入未知结果。
+   */
+  const comOk = comBridge !== null && comBridge.reachable && comBridge.healthOk && comBridge.staThread;
   probes.push({
     id: "service.ComBridge",
     name: "COM Bridge 服务",
@@ -391,11 +433,9 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
     detail:
       comBridge === null
         ? "未配置 Bridge 地址"
-        : comBridge.reachable
-          ? comBridge.healthOk
-            ? `可达（Word ${comBridge.wordVersion ?? "未知"}）`
-            : "可达但健康检查失败"
-          : "不可达（服务未启动或端口未开放）",
+        : comOk
+          ? `可达（Word ${comBridge.wordVersion ?? "未知"}）`
+          : `COM 不可用：${comBridge.error ?? "健康检查未通过（STA 线程未运行或已降级）"}`,
     ...(comOk ? {} : { errorCode: "ComBridgeUnavailable" }),
     durationMs: 0,
   });
@@ -409,7 +449,8 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
    */
   const fingerprintCheck = compareDocumentFingerprints({
     sessionFingerprint: options.session.expectedCurrentVersion,
-    bridgeReachable: comBridge?.reachable === true,
+    // 只有 COM 真正可用（健康检查 + STA）时，会话指纹才值得拿来对拍。
+    bridgeReachable: comOk,
     bridgeSessions: comBridge?.documentFingerprints ?? [],
   });
   probes.push({
@@ -463,24 +504,37 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
    * 后果是工具列表无法据此判断（只能按"未记录=保留"处理），
    * 而诊断报告上写着"服务可达"、能力矩阵里却没有对应条目，两处自相矛盾。
    */
+  /*
+   * 每个 ComBridge.* 能力都由实测结论推导，不能从「端口能连上」直接推出全部可用：
+   * - health：必须 comOk（可达 + ok + STA 存活 + 未降级）；
+   * - sessions：还要真的枚举成功（documentFingerprints 存在才说明 /sessions 正常返回）；
+   * - 其余端点：共用同一个 STA 队列与鉴权，COM 不可用时一律 unavailable；
+   *   COM 正常时才记 available（单独探它们要真的改文档/导出 PDF，代价不成比例）。
+   * 之前这里全部写成 `reachable === true`：staThread:false 或 degradedReason 非空时，
+   * 诊断页会把 8 项 ComBridge 能力全标成 available。
+   */
+  const sessionsOk = comOk && comBridge.documentFingerprints !== undefined;
   const comBridgeCaps: Array<[CapabilityRecord["id"], boolean]> = [
-    ["ComBridge.health", comBridge?.reachable === true],
-    ["ComBridge.sessions", comBridge?.reachable === true],
-    // 下面四个是具体端点。Bridge 可达就认为可用：它们共用同一个 STA 队列与鉴权，
-    // 单独探一次要真的去改文档/导出 PDF，代价远大于收益。
-    ["ComBridge.measure", comBridge?.reachable === true],
-    ["ComBridge.paragraphFormat", comBridge?.reachable === true],
-    ["ComBridge.tableRow", comBridge?.reachable === true],
-    ["ComBridge.omath", comBridge?.reachable === true],
-    ["ComBridge.undoRecord", comBridge?.reachable === true],
-    ["ComBridge.exportPdf", comBridge?.reachable === true],
+    ["ComBridge.health", comOk],
+    ["ComBridge.sessions", sessionsOk],
+    ["ComBridge.measure", comOk],
+    ["ComBridge.paragraphFormat", comOk],
+    ["ComBridge.tableRow", comOk],
+    ["ComBridge.omath", comOk],
+    ["ComBridge.undoRecord", comOk],
+    ["ComBridge.exportPdf", comOk],
   ];
   for (const [id, ok] of comBridgeCaps) {
     capabilities.push({
       id,
       status: ok ? "available" : "unavailable",
       source: "service-health",
-      detail: ok ? "Word Bridge 可达（STA 队列 + 鉴权正常）" : `Word Bridge 不可达：${comBridge?.error ?? "未启动"}`,
+      detail: ok
+        ? "Word Bridge 可达（STA 队列 + 鉴权正常）"
+        : comOk && id === "ComBridge.sessions"
+          ? "Word Bridge 健康检查通过，但会话枚举（/sessions）失败"
+          : `Word Bridge 不可用：${comBridge?.error ?? "未启动"}`,
+      ...(ok ? {} : { error: "ComBridgeUnavailable" }),
       probeMs: comBridge?.latencyMs.firstCall ?? undefined,
       observedAt,
     });

@@ -151,6 +151,31 @@ export function normalizeLayoutPatch(input: Record<string, unknown>): Record<str
   return Object.keys(out).length > 0 ? out : null;
 }
 
+/**
+ * addin 段落索引（0 基）→ Word Bridge 线协议索引（1 基）。
+ *
+ * 契约核对（services/word-bridge）：
+ * - FormatCommand：`change.ParagraphIndex < 1 || > total` 判越界，并用 `Paragraphs.Item(index)` 取值；
+ * - MeasureCommand：同样以 1..Count 校验并读取 `Paragraphs.Item(index)`。
+ * Word 的 Paragraphs 集合是 1 基的；而 addin 的锚点 p_N 是 0 基（p_0 是第一段）。
+ * 直接把 0 基下标发给 Bridge：p_0 会被判越界，p_1 实际改到第二段——所以必须在
+ * 两个 COM 调用点（format 与 measure）都 +1。
+ */
+export function toBridgeParagraphIndex(paragraphIndex: number): number {
+  return paragraphIndex + 1;
+}
+
+/**
+ * Word Bridge 线协议索引（1 基）→ addin 段落索引（0 基）。
+ *
+ * 非法值（非整数、< 1）返回 null：调用方据此认定「无法对应」并降级，
+ * 绝不把越界值或 -1 当成一段合法下标继续用。
+ */
+export function fromBridgeParagraphIndex(bridgeIndex: number): number | null {
+  if (typeof bridgeIndex !== "number" || !Number.isInteger(bridgeIndex) || bridgeIndex < 1) return null;
+  return bridgeIndex - 1;
+}
+
 async function tryComParagraphLayout(
   ctx: ToolExecutionContext,
   targets: TargetRef[],
@@ -159,11 +184,15 @@ async function tryComParagraphLayout(
   const config = ctx.bridge;
   if (!config || !config.baseUrl || !config.token) return null;
 
+  /*
+   * p_N 是 0 基，Bridge（Word Paragraphs.Item）要 1 基：在这里 +1。
+   * 幂等键也使用转换后的线协议下标——服务端看到的请求内容与 key 一一对应。
+   */
   const paragraphFormat = targets
     .map((target) => target.paragraphIndex)
     .filter((index): index is number => typeof index === "number")
     .map((paragraphIndex) => ({
-      paragraphIndex,
+      paragraphIndex: toBridgeParagraphIndex(paragraphIndex),
       /* 入参已由 normalizeLayoutPatch 归一化成内部名（keepNext / keepLines）。 */
       ...(typeof layout.pageBreakBefore === "boolean" ? { pageBreakBefore: layout.pageBreakBefore } : {}),
       ...(typeof layout.keepNext === "boolean" ? { keepWithNext: layout.keepNext } : {}),
@@ -201,18 +230,51 @@ async function tryComParagraphLayout(
      */
     const rejected = result.rejected ?? [];
     if (result.ok !== true || rejected.length > 0) {
+      const rawApplied = result.applied;
+      const applied =
+        typeof rawApplied === "number" && Number.isFinite(rawApplied) ? Math.max(0, Math.floor(rawApplied)) : 0;
       const reason = rejected.length > 0
         ? rejected.slice(0, 3).map((item) => `${item.target}：${item.reason}`).join("；")
         : "服务端返回 ok=false";
-      return toolErr(
-        "AdapterFailure",
-        `COM 排版未全部生效（已生效 ${result.applied ?? 0} 处，被拒绝 ${rejected.length} 处）：${reason}`,
-        {
-          detail: { code: "PartialFormat", applied: result.applied ?? 0, rejected },
-          // 部分生效同样"改了文档"，回滚必须按实际生效数来算。
-          requiresReconcile: rejected.length > 0,
-        },
-      );
+
+      if (applied > 0) {
+        /*
+         * 部分生效：服务端已确认写入了 applied 处（每处对应一个撤销步）。
+         * 把「确认写入的步数」以引擎看得懂的 data 形状交出去：
+         * - partial: true → 失败但确实写过东西；
+         * - undoSteps: applied → 回滚要把这 applied 步算进去（且只算一次）；
+         * - writeUncertain: false → 写入范围是确定的，按确认数精确回滚，而不是当成未知。
+         * requiresReconcile 保留：仍要提醒用户核对哪些段落没改成。
+         */
+        return {
+          ...toolErr(
+            "AdapterFailure",
+            `COM 排版未全部生效（已生效 ${applied} 处，被拒绝 ${rejected.length} 处）：${reason}`,
+            {
+              detail: { code: "PartialFormat", applied, rejected },
+              requiresReconcile: true,
+            },
+          ),
+          data: { partial: true, undoSteps: applied, writeUncertain: false, applied, rejected },
+        };
+      }
+
+      /*
+       * applied=0：Bridge 明确报告一处都没写成（例如只读文档、全部越界）。
+       * 这不是「部分生效」，也不是「结果未知」——不设 requiresReconcile，
+       * 否则引擎会把一个确定的失败误判成 writeUncertain，连此前成功的步骤都不敢回滚。
+       */
+      return {
+        ...toolErr(
+          "AdapterFailure",
+          `COM 排版未生效（已生效 0 处，被拒绝 ${rejected.length} 处）：${reason}`,
+          {
+            detail: { code: rejected.length > 0 ? "FormatRejected" : "FormatFailed", applied: 0, rejected },
+            requiresReconcile: false,
+          },
+        ),
+        data: { partial: false, undoSteps: 0, writeUncertain: false },
+      };
     }
 
     return toolOk(
@@ -229,21 +291,67 @@ async function tryComParagraphLayout(
        * 再用 OOXML 写一遍就是重复写入。
        */
       if (error.code === "DocumentChanged") {
-        return toolErr(
-          "DocumentChanged",
-          `文档在预览之后发生了变化（${error.message}）。为避免按已偏移的段落下标改错位置，本次排版未执行。请重新读取文档后再试。`,
-        );
+        return {
+          ...toolErr(
+            "DocumentChanged",
+            `文档在预览之后发生了变化（${error.message}）。为避免按已偏移的段落下标改错位置，本次排版未执行。请重新读取文档后再试。`,
+            { detail: { code: error.code }, requiresReconcile: false },
+          ),
+          // 服务端在写入前核对失败并释放了幂等占位：这一步确定什么都没写。
+          data: { partial: false, undoSteps: 0, writeUncertain: false },
+        };
       }
-      if (error.code === "Timeout") {
-        return toolErr(
-          "Timeout",
-          `COM 排版调用超时（${error.message}）。Word 可能已经写入，请先核对文档再决定是否重试——不要直接重发。`,
-          { requiresReconcile: true },
-        );
+      /*
+       * 结果未知类：客户端等待超时（requestJson 的 Timeout）、服务端 ComTimeout、
+       * 带 requiresReconcile 的响应、WordBusy（同一 operationKey 可能仍在执行）、
+       * 以及 5xx/Internal（写入后读回指纹等步骤仍可能抛错）。
+       *
+       * 之前这里只返回 requiresReconcile 而没有 data：引擎既看不到 writeUncertain，
+       * 又会把此前成功的步骤当作可安全回滚，然后告诉用户「文档已回到执行前状态」——
+       * 而那次 COM 写入可能已经/仍在落进文档，撤销栈里也无法跳过这未知的一步。
+       *
+       * 现在明确交出 writeUncertain:true + undoSteps:0：引擎不猜撤销步数、不自动撤销，
+       * 只提示用户先核对文档。错误码保留可核对语义（Timeout / UnknownResult），
+       * requiresReconcile 让引擎把它提升到 OperationResult 上。
+       */
+      const serverUncertain =
+        error.code === "Internal" || (typeof error.status === "number" && error.status >= 500);
+      const reconcilable =
+        error.code === "Timeout" ||
+        error.code === "ComTimeout" ||
+        error.code === "WordBusy" ||
+        error.requiresReconcile === true ||
+        serverUncertain;
+      if (reconcilable) {
+        const isClientTimeout = error.code === "Timeout";
+        const message = isClientTimeout
+          ? `COM 排版调用超时（${error.message}）。Word 可能已经写入，请先核对文档再决定是否重试——不要直接重发。`
+          : error.code === "ComTimeout"
+            ? `COM 排版结果未知（服务端 COM 调用超时：${error.message}）。Word 可能已经写入，请先核对文档再决定是否重试——不要直接重发。`
+            : error.code === "WordBusy"
+              ? `COM 排版结果未知（${error.message}）。上一次调用可能仍在 Word 中执行，请先核对文档状态，不要重试。`
+              : `COM 排版结果未知（${error.code}：${error.message}）。Word 可能已经写入，请先核对文档再决定是否重试。`;
+        return {
+          ...toolErr(isClientTimeout ? "Timeout" : "UnknownResult", message, {
+            requiresReconcile: true,
+            detail: {
+              code: error.code,
+              ...(error.detail !== undefined ? { bridgeDetail: error.detail } : {}),
+            },
+          }),
+          data: { partial: false, undoSteps: 0, writeUncertain: true },
+        };
       }
       // 服务层面的失败（不可达/鉴权）→ 降级到 OOXML，并让调用方知道原因。
       if (["NetworkError", "Cancelled", "Unauthorized"].includes(error.code)) return null;
-      return toolErr("AdapterFailure", `COM 写入失败：${error.message}`, { detail: { code: error.code } });
+      // 其余 4xx（InvalidRequest / DocumentNotFound 等）：服务端明确拒绝、未写入。
+      return {
+        ...toolErr("AdapterFailure", `COM 写入失败：${error.message}`, {
+          detail: { code: error.code },
+          requiresReconcile: false,
+        }),
+        data: { partial: false, undoSteps: 0, writeUncertain: false },
+      };
     }
     return null;
   }
@@ -258,7 +366,7 @@ function stableHash(input: string): string {
   return (hash >>> 0).toString(36);
 }
 
-/** COM 测量的单条结果。字段与 Bridge 的 MeasureResult 一致。 */
+/** COM 测量的单条结果。paragraphIndex 已换算回 addin 的 0 基下标。 */
 interface ComMeasureEntry {
   paragraphIndex: number;
   pageNumber?: number;
@@ -269,34 +377,73 @@ interface ComMeasureEntry {
 }
 
 /**
+ * 把 Bridge /doc/measure 的 1 基条目映射回 addin 的 0 基结果。
+ *
+ * 失败关闭：出现以下任一情况就返回 null，调用方整体降级到 Office.js：
+ * - 条目的 paragraphIndex 不是合法的 1 基下标，或不在请求集合里（越界/错位）；
+ * - 条目带 error（包括 NotVisible 与 InvalidRequest 越界）；
+ * - 请求的某个下标在响应里缺失或重复。
+ *
+ * 为什么整体降级而不是逐条凑：Office.js 的 readNodePage 还能给出页码；
+ * 而把「第 0 段」的错位页码、越界条目或 -1 当成 COM 结果交出去，
+ * 用户看到的会是完全错误的版面结论。
+ */
+export function mapBridgeMeasureEntries(
+  entries: readonly ComMeasureEntry[] | undefined,
+  requestedIndexes: readonly number[],
+): ComMeasureEntry[] | null {
+  if (!Array.isArray(entries)) return null;
+  const requested = new Set(requestedIndexes);
+  const byIndex = new Map<number, ComMeasureEntry>();
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") return null;
+    const index = fromBridgeParagraphIndex(entry.paragraphIndex);
+    if (index === null || !requested.has(index) || byIndex.has(index)) return null;
+    if (entry.error) return null;
+    byIndex.set(index, { ...entry, paragraphIndex: index });
+  }
+  const mapped: ComMeasureEntry[] = [];
+  for (const index of requestedIndexes) {
+    const entry = byIndex.get(index);
+    if (!entry) return null;
+    mapped.push(entry);
+  }
+  return mapped;
+}
+
+/**
  * 尝试用 COM 测量段落位置。
  *
- * 返回 null 表示"COM 不可用"，调用方应降级到 Office.js 的页码查询。
- * 与 tryComParagraphLayout 的取舍一致：只有环境类错误才降级，
- * 业务类错误（文档找不到）直接暴露，避免用一个更难诊断的路径掩盖问题。
+ * 返回 null 表示"COM 不可用/结果不可用"，调用方应降级到 Office.js 的页码查询。
+ * 读操作不做写入，任何响应异常（entry.error / 越界 / 错位 / 传输失败）都退回
+ * Office.js 兜底，而不是把一个可疑页码交给模型。
  */
 async function tryComMeasure(ctx: ToolExecutionContext, paragraphIndexes: number[]): Promise<ComMeasureEntry[] | null> {
   const config = ctx.bridge;
   if (!config || !config.baseUrl || !config.token) return null;
+  if (paragraphIndexes.length === 0) return null;
 
   const documentId = ctx.sessionTracker.current.officeDocumentId;
   const client = new BridgeClient({ baseUrl: config.baseUrl, token: config.token });
+  // p_N 是 0 基，Bridge MeasureCommand 的 Paragraphs.Item 是 1 基：请求时 +1。
+  const bridgeIndexes = paragraphIndexes.map((index) => toBridgeParagraphIndex(index));
   try {
     const result = await client.measure({
       documentId,
-      operationKey: `measure_${documentId}_${paragraphIndexes.join("_")}_${Date.now().toString(36)}`,
-      paragraphIndexes,
+      operationKey: `measure_${documentId}_${bridgeIndexes.join("_")}_${Date.now().toString(36)}`,
+      paragraphIndexes: bridgeIndexes,
     });
-    return result.results;
+    // 响应里的 paragraphIndex 是 1 基：映射回 0 基；带 error/越界/错位时返回 null 交给 Office.js。
+    return mapBridgeMeasureEntries(result.results, paragraphIndexes);
   } catch (error) {
-    if (error instanceof LocalServiceError && ["NetworkError", "Timeout", "Cancelled", "Unauthorized"].includes(error.code)) {
+    if (error instanceof LocalServiceError && ["NetworkError", "Timeout", "ComTimeout", "WordBusy", "Cancelled", "Unauthorized"].includes(error.code)) {
       return null;
     }
     return null;
   }
 }
 
-/** COM 公式枚举结果。字段与 Bridge 的 OMathResponse 一致。 */
+/** COM 公式枚举结果。字段与 Bridge 的 OMathResponse 一致（paragraphIndex 已换算回 0 基）。 */
 interface ComOMathResult {
   equations: Array<{ index: number; paragraphIndex: number; linearText: string; type: string }>;
   scannedParagraphs: number;
@@ -317,8 +464,17 @@ async function tryComOMaths(ctx: ToolExecutionContext): Promise<ComOMathResult |
     });
     // Bridge 的响应里有 equations 与扫描统计；这里只取工具需要的部分。
     const raw = result as unknown as { equations?: ComOMathResult["equations"]; scannedParagraphs?: number; truncated?: boolean };
+    /*
+     * OMathCommand 用 1..total 遍历 Paragraphs.Item 并回填 ParagraphIndex（1 基）。
+     * addin 的锚点/段落下标是 0 基：不换算的话模型拿到的公式所在段会整体偏一段。
+     * 无法解析的条目保留原值，不在读路径上猜。
+     */
+    const equations = (raw.equations ?? []).map((equation) => ({
+      ...equation,
+      paragraphIndex: fromBridgeParagraphIndex(equation.paragraphIndex) ?? equation.paragraphIndex,
+    }));
     return {
-      equations: raw.equations ?? [],
+      equations,
       scannedParagraphs: raw.scannedParagraphs ?? 0,
       truncated: raw.truncated === true,
     };
