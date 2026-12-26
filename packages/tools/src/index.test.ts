@@ -3,8 +3,14 @@ import * as tools from "./index.js";
 
 describe("tools 包出口", () => {
   it("导出契约要求的公共符号", () => {
-    for (const name of ["TOOL_SPECS", "getToolSpec", "listToolsFor", "validateToolInput", "READ_TOOLS", "TEXT_TOOLS", "LAYOUT_TOOLS", "PAGE_TOOLS", "COM_TOOLS", "hasCapability"]) {
+    for (const name of ["TOOL_SPECS", "getToolSpec", "listToolsFor", "validateToolInput", "READ_TOOLS", "TEXT_TOOLS", "LAYOUT_TOOLS", "PAGE_TOOLS", "COM_TOOLS"]) {
       expect(tools, name).toHaveProperty(name);
+    }
+  });
+
+  it("不再导出已迁往 engine 的端口与旧执行管线", () => {
+    for (const name of ["hasCapability", "EditPipeline", "hashPlan"]) {
+      expect(tools, name).not.toHaveProperty(name);
     }
   });
 

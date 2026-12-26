@@ -62,6 +62,14 @@ export default defineConfig({
     https: devHttps(),
     headers: { "Access-Control-Allow-Origin": "*" },
     /*
+     * 内置 Skill 的 Markdown 资产随内核迁到 packages/engine/skills/，由 `?raw` 在构建期内联。
+     * dev 模式下这些文件位于任务窗格根目录之外，必须显式允许读取仓库根（内含 packages 与 node_modules），
+     * 否则 Vite 的 fs 严格模式会拒绝对 packages/engine/skills/*.md 的请求。
+     */
+    fs: {
+      allow: [resolve(__dirname, "../..")],
+    },
+    /*
      * 把本地服务代理到同源。
      *
      * 为什么必须：任务窗格跑在 https://localhost:3000，而 Gateway / Bridge /

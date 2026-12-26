@@ -22,7 +22,6 @@ const ROOTS = [
   "packages/intel/src",
   "packages/engine/src",
   "packages/tools/src",
-  "packages/extensions/src",
   "apps/addin/src",
   "apps/gateway/src",
   "benchmarks/src",

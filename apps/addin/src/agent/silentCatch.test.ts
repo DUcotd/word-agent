@@ -30,7 +30,6 @@ const ROOTS = [
   "packages/intel/src",
   "packages/tools/src",
   "packages/engine/src",
-  "packages/extensions/src",
 ];
 
 function walk(dir: string): string[] {

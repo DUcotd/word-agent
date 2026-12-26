@@ -28,6 +28,8 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const srcRoot = resolve(here, "..");
+/** 执行内核已迁到 packages/engine；「执行层是否读取 *Known」要去新位置核对。 */
+const engineRoot = resolve(srcRoot, "../../../packages/engine/src");
 
 function read(rel: string): string {
   return readFileSync(resolve(srcRoot, rel), "utf8");
@@ -52,9 +54,17 @@ describe("「未知」标志必须两处都生效", () => {
   });
 
   it("每个 *Known 字段都在执行层被读取", () => {
-    const executor = read("agent/planExecutor.ts");
+    const executor = readFileSync(resolve(engineRoot, "execution/planExecutor.ts"), "utf8");
     const missing = knownFields().filter((field) => !executor.includes(field));
     expect(missing).toEqual([]);
+  });
+
+  it("addin 执行入口是薄包装：把运行时端口注入 engine，而不是自留一份内核副本", () => {
+    const wrapper = read("agent/planExecutor.ts");
+    expect(wrapper).toMatch(/from "@word-agent\/engine"/);
+    expect(wrapper).toContain("executeEnginePlan(plan, ctx, RUNTIME, options)");
+    // 判定逻辑只在 engine；包装层不应再出现 *Known 的拦截分支。
+    expect(wrapper).not.toContain("protectedRegionsKnown");
   });
 
   it("界面读取 *Known 的分支里，未知状态有专门的文案（不能复用「无」）", () => {

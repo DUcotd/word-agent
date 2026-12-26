@@ -6,13 +6,19 @@ import {
 } from "@fluentui/react-icons";
 import { DocumentIndex } from "@word-agent/intel";
 import type { ChatMessage, DocumentSnapshot, EditPlan } from "@word-agent/protocol";
+import {
+  bodyNodes,
+  documentSources,
+  identifyChatTask,
+  runToolLoop,
+  type ToolCallRecord,
+} from "@word-agent/engine";
 import { buildInitialMessages, createAgentDeps } from "../agent/agentClient.js";
 import {
-  bindChatPlan, bodyNodes, documentSources, identifyChatTask, prepareChatPlan,
+  bindChatPlan, prepareChatPlan,
   type DocumentSource, type DocumentTurn,
 } from "../agent/documentChat.js";
 import { BUILTIN_SKILLS, buildSkillContext, selectSkills } from "../agent/skills.js";
-import { runToolLoop, type ToolCallRecord } from "../agent/toolLoop.js";
 import { checkGatewayConnection, type GatewayConnection } from "../gateway/connection.js";
 import { t } from "../i18n/index.js";
 import { readDocumentFacts } from "../office/host.js";

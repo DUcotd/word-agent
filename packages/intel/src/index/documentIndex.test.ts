@@ -4,7 +4,6 @@ import { DocumentIndex } from "./documentIndex.js";
 import { createSnapshot } from "../snapshot/create.js";
 import { hashText } from "../hashing.js";
 import { heading, node, paragraph } from "../testing/fixtures.js";
-import { AnchorResolver } from "../anchor/resolver.js";
 
 function buildSnapshot(version = "v1") {
   return createSnapshot({
@@ -129,63 +128,6 @@ describe("DocumentIndex.applyUpdate", () => {
     expect(index.getNode("p2")!.neighborBeforeHash).toBeNull();
   });
 
-  it("applyUpdate 后旧 anchorId 仍可通过 resolver 重新解析", () => {
-    const resolver = new AnchorResolver();
-    const index = new DocumentIndex(buildSnapshot());
-
-    // 模拟事务：改写 p3 的文本，锚点位置整体后移（插入一个新段落）
-    const p3 = index.getNode("p3")!;
-    index.applyUpdate({
-      version: "v2",
-      changedNodes: [
-        paragraph("p0", "新插入的开头段落。"),
-        { ...p3, text: "我们改用访谈法收集资料。", textHash: hashText("我们改用访谈法收集资料。") },
-      ],
-    });
-
-    // 旧查询（来自修改前）用旧文本 + 旧版本号；哈希仍在快照里 → 不判 stale
-    const resolution = resolver.resolve(
-      {
-        chapterPath: ["第二章 方法"],
-        nodeType: "paragraph",
-        targetText: "我们改用访谈法收集资料。",
-        targetTextHash: hashText("我们改用访谈法收集资料。"),
-        documentVersion: "v1",
-      },
-      index.snapshot,
-    );
-
-    expect(resolution.status).toBe("resolved");
-    expect(resolution.anchorId).toBe("p3");
-    expect(resolver.resolveOrThrow(
-      {
-        chapterPath: ["第二章 方法"],
-        nodeType: "paragraph",
-        targetText: "我们改用访谈法收集资料。",
-        targetTextHash: hashText("我们改用访谈法收集资料。"),
-        documentVersion: "v2",
-      },
-      index.snapshot,
-    ).anchorId).toBe("p3");
-  });
-
-  it("版本号变化后 resolver 对已删除文本判 stale", () => {
-    const resolver = new AnchorResolver();
-    const index = new DocumentIndex(buildSnapshot());
-    index.applyUpdate({ version: "v2", changedNodes: [], removedAnchorIds: ["p1"] });
-
-    const resolution = resolver.resolve(
-      {
-        chapterPath: [],
-        nodeType: "paragraph",
-        targetText: "研究背景说明。",
-        targetTextHash: hashText("研究背景说明。"),
-        documentVersion: "v1",
-      },
-      index.snapshot,
-    );
-    expect(resolution.status).toBe("stale");
-  });
 });
 
 describe("DocumentIndex.rebuild 与 stats", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { identifyChatTask } from "../agent/documentChat.js";
+import { identifyChatTask } from "@word-agent/engine";
 import { validateSettings } from "./settings.js";
 
 describe("One Word conversation", () => {

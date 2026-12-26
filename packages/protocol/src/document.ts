@@ -131,6 +131,22 @@ export interface ReferenceEntry {
   text: string;
 }
 
+/**
+ * 只读节点查询能力：内核与工具读文档时只依赖这两个方法。
+ * 放在 protocol 是因为它描述的是文档索引契约，而不是某个包（如已删除的 EditPipeline）的内部端口。
+ */
+export interface NodeQuery {
+  chapterPathPrefix?: string[];
+  type?: DocumentNodeType;
+  textContains?: string;
+  limit?: number;
+}
+
+export interface NodeLookup {
+  getNode(anchorId: string): DocumentNode | undefined;
+  query(q: NodeQuery): DocumentNode[];
+}
+
 /** Anchor 解析输入。所有字段都是**线索**，不是主键。 */
 export interface AnchorQuery {
   anchorIdHint?: string;

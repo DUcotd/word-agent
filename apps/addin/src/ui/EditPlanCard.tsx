@@ -11,16 +11,14 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import type { EditPlan, Operation, VerificationResult } from "@word-agent/protocol";
+import { approvePlan, targetAnchorIdsOf } from "@word-agent/engine";
 import { t } from "../i18n/index.js";
 import { useAppStore } from "../state/store.js";
 import { DiffView } from "./DiffView.js";
-import { buildPlanDiff } from "./planDiff.js";
-import { describeImpact } from "./planImpact.js";
+import { buildLocalizedPlanDiff, describePlanImpact } from "./planMessages.js";
 import { executePlan } from "../agent/planExecutor.js";
 import { undoDocument } from "../office/undo.js";
 import { loadBridgeToken, loadBridgeUrl, loadGatewayToken, loadPdfToken, loadPdfUrl } from "../state/settings.js";
-import { approvePlan } from "../agent/planBuilder.js";
-import { targetAnchorIdsOf } from "../agent/policyGate.js";
 import { appendOperation } from "../state/sessionStore.js";
 import type { ToolExecutionContext } from "../agent/toolExecutor.js";
 import { validateChatPlan, type DocumentTurn } from "../agent/documentChat.js";
@@ -76,8 +74,11 @@ export function summarizeArguments(args: Record<string, unknown>, maxKeys = 3): 
   return rest > 0 ? `${rendered.join(", ")} …(+${rest})` : rendered.join(", ");
 }
 
-/** 预计影响：按**受影响的段落数**统计，而不是操作数。见 planImpact.ts。 */
-export { describeImpact } from "./planImpact.js";
+/**
+ * 预计影响：按**受影响的段落数**统计，而不是操作数。
+ * 纯逻辑在 @word-agent/engine 的 planImpact；界面走 ./planMessages.ts 的 i18n 绑定。
+ */
+export { describeImpact } from "@word-agent/engine";
 
 /**
  * EditPlan 卡片。
@@ -459,7 +460,7 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
 
   const beforeAfter = useMemo(
     () =>
-      buildPlanDiff(
+      buildLocalizedPlanDiff(
         plan.operations.map((op) => ({ tool: op.tool, arguments: op.arguments as Record<string, unknown> })),
         previewDocument?.index ?? state.documentIndex,
         selection?.text,
@@ -523,7 +524,7 @@ export function EditPlanCard(props: EditPlanCardProps): React.ReactElement {
       </div>
       <div className={styles.row}>
         <span className={styles.label}>{t("plan.impact")}</span>
-        <span className={styles.value}>{describeImpact(plan.operations)}</span>
+        <span className={styles.value}>{describePlanImpact(plan.operations)}</span>
       </div>
       {targets.length > 0 && (
         <details>

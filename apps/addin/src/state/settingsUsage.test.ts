@@ -87,8 +87,15 @@ describe("每个设置项都必须在某处被真正使用", () => {
   it("隐私开关 persistSnapshots 真的被读取并传入执行层", () => {
     const planCard = sources.find((f) => f.path.endsWith("EditPlanCard.tsx"));
     expect(planCard?.text).toContain("persistSnapshots");
+    /*
+     * 执行内核在 M2 迁到 packages/engine：由内核读取 ctx.persistSnapshots 决定是否采集快照
+     *（关闭时连 captureSnapshot 端口都不会被调用）。addin 薄包装必须把 ctx 原样交给内核，
+     * 不能丢掉这个字段，否则隐私开关会重新变成假开关。
+     */
+    const engineExecutor = readFileSync(resolve(srcRoot, "../../../packages/engine/src/execution/planExecutor.ts"), "utf8");
+    expect(engineExecutor).toContain("persistSnapshots");
     const executor = sources.find((f) => f.path.endsWith("planExecutor.ts"));
-    expect(executor?.text).toContain("persistSnapshots");
+    expect(executor?.text).toContain("executeEnginePlan(plan, ctx, RUNTIME, options)");
   });
 });
 

@@ -19,13 +19,16 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 // here = apps/addin/src/agent → 上一级是 src。
 const srcRoot = resolve(here, "..");
+/** 计划执行内核在 M2 迁到 packages/engine：warnings/verification 的落盘逻辑在那里。 */
+const engineRoot = resolve(srcRoot, "../../../packages/engine/src");
 
 function read(rel: string): string {
   return readFileSync(resolve(srcRoot, rel), "utf8");
 }
 
 describe("计划执行不能吞掉 warnings 与 verification", () => {
-  const executor = read("agent/planExecutor.ts");
+  const executor = readFileSync(resolve(engineRoot, "execution/planExecutor.ts"), "utf8");
+  const wrapper = read("agent/planExecutor.ts");
   const card = read("ui/EditPlanCard.tsx");
   const store = read("state/store.tsx");
 
@@ -39,6 +42,11 @@ describe("计划执行不能吞掉 warnings 与 verification", () => {
     // 不能只在类型里声明，赋值处也必须有。
     expect(executor).toMatch(/warnings:\s*result\.warnings/);
     expect(executor).toMatch(/verification:\s*result\.verification/);
+  });
+
+  it("addin 薄包装从 engine 再导出执行结果类型（界面仍拿到带 warnings 的结构）", () => {
+    expect(wrapper).toMatch(/export type \{[^}]*OperationResult[^}]*\} from "@word-agent\/engine"/);
+    expect(wrapper).toMatch(/export type \{[^}]*ExecutionResult[^}]*\} from "@word-agent\/engine"/);
   });
 
   it("计划执行状态能承载这两个字段", () => {

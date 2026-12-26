@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { EditPlan } from "@word-agent/protocol";
 import { DEFAULT_BUDGET } from "@word-agent/protocol";
 import { getToolSpec } from "@word-agent/tools";
+import { approvePlan, buildEditPlan } from "@word-agent/engine";
 import { describeTargets, executePlan, rollbackStepsForFailure } from "./planExecutor.js";
-import { approvePlan, buildEditPlan } from "./planBuilder.js";
 import type { ToolExecutionContext } from "./toolExecutor.js";
 
 /**

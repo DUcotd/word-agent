@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildInitialMessages } from "./agentClient.js";
+import { getToolSpec } from "@word-agent/tools";
+import { buildInitialMessages, createAgentDeps } from "./agentClient.js";
 import { BUILTIN_SKILLS, buildSkillContext, selectSkills } from "./skills.js";
+import type { ToolExecutionContext } from "./toolExecutor.js";
 
 /**
  * 系统提示的组装顺序是**产品语义**，不是实现细节：
@@ -74,5 +76,78 @@ describe("buildInitialMessages", () => {
     const messages = buildInitialMessages({ ...base, userText, skillContext: buildSkillContext(skills) });
     // 这条断言是"接线成功"的最终证据：用户的一句话能改变模型看到的系统提示。
     expect(messages[0]?.content).toContain("citation-formatting");
+  });
+});
+
+describe("createAgentDeps 注入引擎的 execution 端口（M2 接线证据）", () => {
+  const host = { host: "Word", platform: "PC", officeVersion: "16.0", fullName: "t.docx", readOnly: false };
+  const sessionTracker = { current: { readOnly: false }, refresh: async () => ({}) };
+
+  function makeDeps(mode: "ask" | "edit" | "agent" = "edit") {
+    return createAgentDeps({
+      gatewayUrl: "http://127.0.0.1:5178",
+      gatewayToken: "token",
+      providerId: "provider",
+      model: "model",
+      temperature: 0,
+      maxTokens: 128,
+      isLocalProvider: true,
+      mode,
+      signal: new AbortController().signal,
+      sessionTracker: sessionTracker as never,
+      host: host as never,
+      capabilities: null,
+      index: null,
+    });
+  }
+
+  function makeCtx(): ToolExecutionContext {
+    return {
+      sessionTracker: sessionTracker as never,
+      host: host as never,
+      capabilities: null,
+      index: null,
+      writeAllowed: false,
+      selection: { id: "sel_1", anchorId: "p_1", text: "选中的正文" } as never,
+    } as ToolExecutionContext;
+  }
+
+  it("isMutating 按 addin 的 isMutatingTool 判定：写工具/仅视图工具/只读工具与未知工具", () => {
+    const { execution } = makeDeps();
+    // 写工具：需要计划与批准。
+    expect(execution.isMutating("delete_range", getToolSpec("delete_range"))).toBe(true);
+    // 仅改变视图的 layout 工具不算写（不能因为 sideEffect=layout 就要求批准）。
+    expect(execution.isMutating("goto_page", getToolSpec("goto_page"))).toBe(false);
+    expect(execution.isMutating("scroll_window", getToolSpec("scroll_window"))).toBe(false);
+    // 只读工具。
+    expect(execution.isMutating("search_text", getToolSpec("search_text"))).toBe(false);
+    // spec 缺失时按工具名回查全集，而不是默认只读。
+    expect(execution.isMutating("delete_range", undefined)).toBe(true);
+    expect(execution.isMutating("goto_page", undefined)).toBe(false);
+    // 连全集都查不到：失败关闭按写处理（未知工具会先被 isExecutableCall 拒绝）。
+    expect(execution.isMutating("no_such_tool", undefined)).toBe(true);
+  });
+
+  it("execute 真的调用 addin 的 executeTool（而不是引擎里的空桩）", async () => {
+    const { execution } = makeDeps();
+    const result = await execution.execute("get_selection", {}, makeCtx(), getToolSpec("get_selection"));
+    expect(result.ok).toBe(true);
+    expect(result.data).toMatchObject({ text: "选中的正文", isEmpty: false });
+  });
+
+  it("未知工具经 addin 执行器返回 CapabilityMissing（证明执行不是空实现）", async () => {
+    const { execution } = makeDeps();
+    const result = await execution.execute("no_such_tool", {}, makeCtx(), undefined);
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe("CapabilityMissing");
+    expect(result.error?.message).toContain("未在本版本中提供");
+  });
+
+  it("只读模式经 execution.execute 调用真实执行器时，写工具被 writeAllowed 拒绝", async () => {
+    const { execution } = makeDeps("ask");
+    const result = await execution.execute("delete_range", { range: { startParagraph: 1 } }, makeCtx(), getToolSpec("delete_range"));
+    expect(result.ok).toBe(false);
+    expect(result.error?.code).toBe("PolicyDenied");
+    expect(result.error?.message).toContain("当前模式不允许修改文档");
   });
 });

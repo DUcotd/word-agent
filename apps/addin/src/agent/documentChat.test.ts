@@ -1,6 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DocumentIndex } from "@word-agent/intel";
 import { hashText, type DocumentNode, type DocumentSnapshot, type OfficeDocumentSession } from "@word-agent/protocol";
+/*
+ * 薄包装应把真实 scanCitations 注入引擎：这里只包一层 spy（内部仍调用真实实现），
+ * 用来断言引擎确实走了 addin 的引用扫描端口，而不是内核里的假实现。
+ */
+vi.mock("../office/pages.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../office/pages.js")>();
+  return { ...actual, scanCitations: vi.fn(actual.scanCitations) };
+});
+import { setLocale } from "../i18n/index.js";
+import { scanCitations } from "../office/pages.js";
 import { documentSources, prepareChatPlan, validateChatPlan, type DocumentTurn } from "./documentChat.js";
 
 function makeDocument(options: { body?: string; bold?: boolean; readOnly?: boolean; live?: boolean; total?: number } = {}): DocumentTurn {
@@ -64,5 +74,36 @@ describe("Word conversation plans", () => {
       { anchorId: "p_0", documentId: "paper", text: "研究方法" },
     ]);
     expect(documentSources(makeDocument({ live: false }), ["p_0"])).toEqual([]);
+  });
+});
+
+describe("addin 薄包装把 i18n 文案与引用扫描接到引擎（M2 接线证据）", () => {
+  afterEach(() => {
+    vi.mocked(scanCitations).mockClear();
+    setLocale("zh-CN");
+  });
+
+  it("prepareChatPlan 经注入的 scanCitations 端口扫描正文节点（真实扫描，非空桩）", async () => {
+    vi.mocked(scanCitations).mockClear();
+    const result = await prepareChatPlan(makeDocument(), "正文引用上标", "citations", null);
+    expect(result.count).toBe(2);
+    expect(vi.mocked(scanCitations)).toHaveBeenCalledTimes(1);
+    const input = vi.mocked(scanCitations).mock.calls[0]?.[0];
+    expect(input?.nodes.map((node) => node.anchorId)).toEqual(["p_0", "p_1", "p_2", "p_3"]);
+  });
+
+  it("引擎抛出的错误文案走 addin 的 i18n 端口：随当前 locale 切换 zh-CN / en-US", async () => {
+    const { plan } = await prepareChatPlan(makeDocument(), "正文引用上标", "citations", null);
+    // zh-CN（默认）
+    await expect(prepareChatPlan(makeDocument({ readOnly: true }), "加粗", "headings", null)).rejects.toThrow("当前文档是只读的");
+    expect(() => validateChatPlan(plan!, makeDocument({ body: "手动修改" }), null)).toThrow("文档或目标范围在预览后发生了变化");
+    // en-US：同一错误必须跟着 t() 切到英文，而不是引擎内置的中文默认文案
+    setLocale("en-US");
+    await expect(prepareChatPlan(makeDocument({ readOnly: true }), "加粗", "headings", null)).rejects.toThrow(
+      "This document is read-only. Open an editable copy to apply changes.",
+    );
+    expect(() => validateChatPlan(plan!, makeDocument({ body: "手动修改" }), null)).toThrow(
+      "The document or target changed after the preview. Send the request again for a fresh preview.",
+    );
   });
 });

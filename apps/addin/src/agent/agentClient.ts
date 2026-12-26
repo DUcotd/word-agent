@@ -16,18 +16,22 @@ import type {
   ToolSpec,
 } from "@word-agent/protocol";
 import { getToolSpec, TOOL_SPECS } from "@word-agent/tools";
+import {
+  RoundAggregator,
+  parseToolArguments,
+  protectedRegionsFor,
+  toGatewayTools,
+  type StreamRoundResult,
+  type ToolLoopDeps,
+} from "@word-agent/engine";
 import { GatewayClient, createRequestId } from "../gateway/client.js";
-import { RoundAggregator, toGatewayTools } from "./roundAggregator.js";
-import { protectedRegionsFor } from "./policyGate.js";
-import { parseToolArguments } from "./planBuilder.js";
 import { scanCitations } from "../office/pages.js";
 import type { SelectionTarget } from "../office/selectionTarget.js";
 import { t } from "../i18n/index.js";
-import type { StreamRoundResult, ToolLoopDeps } from "./toolLoop.js";
-import type { ToolExecutionContext } from "./toolExecutor.js";
+import { executeTool, isMutatingTool, type ToolExecutionContext } from "./toolExecutor.js";
 import type { DocumentSessionTracker } from "../office/session.js";
 import type { OfficeHostInfo } from "../office/host.js";
-import type { NodeLookup } from "@word-agent/tools";
+import type { NodeLookup } from "@word-agent/protocol";
 
 /** 构造 deps 所需的一切外部依赖。 */
 export interface AgentRunOptions {
@@ -109,7 +113,7 @@ export function selectTools(input: { mode: "ask" | "edit" | "agent"; capabilitie
  * 因为 OpenAI 兼容协议的工具参数是分片到达的，逐片交给循环会让循环
  * 收到一堆残缺 JSON（见 roundAggregator 的注释）。
  */
-export function createAgentDeps(options: AgentRunOptions): ToolLoopDeps {
+export function createAgentDeps(options: AgentRunOptions): ToolLoopDeps<ToolExecutionContext> {
   const client = new GatewayClient({ baseUrl: options.gatewayUrl, token: options.gatewayToken });
 
   /*
@@ -132,6 +136,22 @@ export function createAgentDeps(options: AgentRunOptions): ToolLoopDeps {
     maxRounds: options.maxRounds ?? 64,
     signal: options.signal,
     isWithinScope: options.isWithinScope,
+    /*
+     * 执行端口：引擎的 toolLoop 不再静态 import addin 的工具执行器，
+     * 只读工具/授权范围内的写工具都经这里回到真实 executeTool。
+     *
+     * isMutating 必须按「是否会改文档」判定（goto_page 等仅移动视图的工具不算写）；
+     * spec 缺失时用 tool 名回查全集，仍查不到则按写处理（失败关闭）——
+     * 未知工具在 toolLoop 里会先被 isExecutableCall 拒绝，这里只影响记录展示，
+     * 不能因为查不到定义就把它显示成只读。
+     */
+    execution: {
+      execute: (tool, args, ctx, spec) => executeTool(tool, args, ctx, spec),
+      isMutating: (tool, spec) => {
+        const resolved = spec ?? getToolSpec(tool);
+        return resolved ? isMutatingTool(resolved) : true;
+      },
+    },
 
     /*
      * 自主模式直接执行前的最后一层策略检查。

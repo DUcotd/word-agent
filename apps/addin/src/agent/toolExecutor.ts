@@ -18,12 +18,13 @@ import {
   toolOk,
   type CapabilityMatrix,
   type DocumentNode,
+  type NodeLookup,
   type ToolResult,
   type ToolSpec,
   type VerificationCheck,
   type VerificationResult,
 } from "@word-agent/protocol";
-import type { NodeLookup } from "@word-agent/tools";
+import { nodeTypeHintOf, searchNodes, summarizeCoverage } from "@word-agent/engine";
 import {
   applyStyle,
   deleteRange,
@@ -41,8 +42,6 @@ import {
   type TargetRef,
 } from "../office/writer.js";
 import { readDocumentSnapshot, readSelectionText } from "../office/reader.js";
-import { nodeTypeHintOf, searchNodes } from "./search.js";
-import { summarizeCoverage } from "./pageCoverage.js";
 import { readPageCount, readNodePage, scanCitations } from "../office/pages.js";
 import { getParagraphOoxml, readParagraphPropertiesFromXml, getBodyOoxml } from "../office/ooxml.js";
 import { readTableInfo } from "../office/tables.js";

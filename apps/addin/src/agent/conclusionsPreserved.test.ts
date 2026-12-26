@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactToolResult } from "./contextBudget.js";
+import { compactToolResult } from "@word-agent/engine";
 
 /**
  * warnings 与 verification 不能被裁剪掉。

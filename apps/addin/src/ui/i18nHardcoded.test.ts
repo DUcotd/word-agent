@@ -28,8 +28,9 @@ const TARGETS = [
   "ui/ConversationList.tsx",
   "ui/DiffView.tsx",
   "ui/ReadinessCheck.tsx",
-  "ui/planDiff.ts",
-  "ui/planImpact.ts",
+  // planDiff / planImpact 的纯逻辑已迁到 @word-agent/engine（内核默认文案为 zh-CN）；
+  // 界面的 i18n 绑定集中在 ui/planMessages.ts，这里改为扫描这份薄适配层。
+  "ui/planMessages.ts",
   "ui/errorHints.ts",
   // 诊断页是用户"出问题时才会打开"的页面。英文用户在这页看到全中文，
   // 等于在最需要帮助的时刻失去了帮助。

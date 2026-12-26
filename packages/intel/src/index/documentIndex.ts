@@ -6,8 +6,8 @@
  * 索引维护 anchorId → node 与类型分桶，查询走桶而不是全表。
  *
  * 版本语义（计划 4.4.3）：applyUpdate 递增 snapshot.meta.version，
- * 旧 anchorId 不保证仍然存在，但**重新解析**必须仍然可行 —— 这正是
- * resolver 存在的理由，索引层不承诺 anchorId 稳定。
+ * 旧 anchorId 不保证仍然存在；索引层只维护当前快照与查询，
+ * 不承诺 anchorId 跨版本稳定。
  */
 import type { DocumentNode, DocumentNodeType, DocumentSnapshot } from "@word-agent/protocol";
 import { computeChapterPaths } from "../snapshot/chapterPath.js";
@@ -127,7 +127,7 @@ export class DocumentIndex {
    *
    * changedNodes 按 anchorId 原地替换（保持文档顺序），新 anchorId 追加到末尾；
    * removedAnchorIds 中的条目被删除。替换后重新计算章节路径与邻居哈希，
-   * 因为被改动节点的前后文可能已经变了，旧邻居哈希会让下一次解析打错分。
+   * 因为被改动节点的前后文可能已经变了，旧邻居哈希会与真实前后文不符。
    */
   applyUpdate(update: DocumentIndexUpdate): void {
     const removed = new Set(update.removedAnchorIds ?? []);
@@ -162,7 +162,7 @@ export class DocumentIndex {
 
     // 章节路径与邻居都要重算：改动可能改变标题层级，也可能改变同类型邻居链。
     // 邻居必须走 linkNeighborHashes（同类型相邻），否则与 createSnapshot 的口径不一致，
-    // 解析器拿到的前邻居会变成标题文字。
+    // 前邻居会错误地变成标题文字。
     const relinked: DocumentNode[] = linkNeighborHashes(computeChapterPaths(nextNodes));
 
     this.#snapshot = {

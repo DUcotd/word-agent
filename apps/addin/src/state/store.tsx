@@ -13,6 +13,7 @@ import type {
   DocumentSnapshot,
   EditPlan,
   OfficeDocumentSession,
+  NodeLookup,
   ToolResult,
   TransactionRecord,
   VerificationResult,
@@ -21,7 +22,6 @@ import type { OfficeHostInfo } from "../office/host.js";
 import type { RunMode, Settings } from "./settings.js";
 import { DEFAULT_SETTINGS } from "./settings.js";
 import type { DocumentSessionTracker } from "../office/session.js";
-import type { NodeLookup } from "@word-agent/tools";
 import type { DocumentSource } from "../agent/documentChat.js";
 
 /** 聊天消息（含流式状态与错误）。 */

@@ -2,8 +2,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_BUDGET } from "@word-agent/protocol";
 import type { EditPlan } from "@word-agent/protocol";
 import { executePlan } from "./planExecutor.js";
-import { approvePlan } from "./planBuilder.js";
-import { describeImpact, structuralConflictOf } from "../ui/planImpact.js";
+import { approvePlan, describeImpact, structuralConflictOf } from "@word-agent/engine";
 
 /**
  * 删除段落会移动后面所有段落的下标。

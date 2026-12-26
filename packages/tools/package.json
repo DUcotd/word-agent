@@ -24,7 +24,6 @@
   "dependencies": {
     "@word-agent/protocol": "workspace:*",
     "@word-agent/intel": "workspace:*",
-    "@word-agent/engine": "workspace:*",
     "zod": "^3.24.1"
   },
   "devDependencies": {

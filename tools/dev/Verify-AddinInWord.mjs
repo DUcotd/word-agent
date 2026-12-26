@@ -20,9 +20,8 @@
 import { existsSync, readFileSync, copyFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { createRequire } from "node:module";
-
-const require = createRequire(join(process.cwd(), "packages/extensions/package.json"));
+import { execSync } from "node:child_process";
+import { DatabaseSync } from "node:sqlite";
 const ADDIN_ID = "fbc4d503-3208-4f7e-8e69-8740983ccd00";
 const ORIGIN = "https://localhost:3000";
 
@@ -41,7 +40,7 @@ console.log("[1] 注册表登记");
 const regFile = join(localAppData, "Microsoft", "Office", "16.0", "WEF", "Developer");
 let manifestPath = null;
 try {
-  const out = require("node:child_process").execSync(
+  const out = execSync(
     `reg query "HKCU\\SOFTWARE\\Microsoft\\Office\\16.0\\WEF\\Developer" /v ${ADDIN_ID}`,
     { encoding: "utf8" },
   );
@@ -117,11 +116,12 @@ if (!historyDb) {
     console.log("  ! 历史库被占用，跳过（关掉 Word 再跑一次即可）");
   }
   if (existsSync(copy)) {
-    const Database = require("better-sqlite3");
-    const db = new Database(copy, { readonly: true });
-    const row = db
-      .prepare("SELECT url, title, visit_count, last_visit_time FROM urls WHERE url LIKE ? ORDER BY last_visit_time DESC LIMIT 1")
-      .get(`%${ORIGIN}%index.html%_host_Info%`);
+    // Node 24 内置 node:sqlite，不再需要为这个只读校验脚本单独依赖 better-sqlite3。
+    const db = new DatabaseSync(copy, { readOnly: true });
+    const latest = db.prepare("SELECT url, title, visit_count, last_visit_time FROM urls WHERE url LIKE ? ORDER BY last_visit_time DESC LIMIT 1");
+    // WebView2 的 last_visit_time 是 64 位 WebKit 时间戳，超过 JS 安全整数；先按 BigInt 读出再转毫秒。
+    latest.setReadBigInts(true);
+    const row = latest.get(`%${ORIGIN}%index.html%_host_Info%`);
     const total = db.prepare("SELECT COUNT(*) c FROM urls WHERE url LIKE ?").get(`%${ORIGIN}%`);
     db.close();
     if (row) {

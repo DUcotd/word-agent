@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { compactToolResult } from "./contextBudget.js";
+import { compactToolResult } from "@word-agent/engine";
 
 /**
  * 裁剪不能把「结果不完整」这个事实本身裁掉。
