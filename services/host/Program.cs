@@ -5,6 +5,9 @@ using WordAgentHost;
 // WordAgentHost：后台服务守护进程（Phase 0 最小可运行版本）。
 //
 // 能力：单实例互斥、子进程托管、健康检查、自动重启（指数退避）、日志收集、开机自启开关。
+// 安装布局下还会托管 addin 静态+反向代理 HTTPS 服务（node tools\serve-addin.mjs），
+// 并默认启用 gateway。健康检查按服务定义显式选择固定 URL / 端口文件 / 仅存活，
+// 端口文件缺失或过期时状态为 Degraded 并持续告警，不会静默当作健康。
 // 托盘 UI 属于 Phase 6；--tray 当前只是"不打印逐行状态"的控制台模式，
 // 这一点在 README 中如实标注，避免被误认为已实现托盘。
 // ---------------------------------------------------------------------------
@@ -51,7 +54,12 @@ if (options.CheckOnly)
     logger.LogInformation("开机自启：{Autostart}", Autostart.IsEnabled());
     logger.LogInformation("自启命令：{Command}", Autostart.ReadCommand() ?? "(未设置)");
 
-    var definitions = ServiceCatalog.Create();
+    var definitions = ServiceCatalog.Create(out var checkNotes);
+    foreach (var note in checkNotes)
+    {
+        logger.LogWarning("服务目录提示：{Note}", note);
+    }
+
     if (definitions.Count == 0)
     {
         logger.LogWarning("未发现任何可托管服务；请先构建 services/word-bridge 并确认 Python 路径");
@@ -59,19 +67,31 @@ if (options.CheckOnly)
 
     foreach (var definition in definitions)
     {
+        var health = definition.HealthCheckMode switch
+        {
+            HealthCheckMode.HttpUrl => $"HTTP {definition.HealthUrl}",
+            HealthCheckMode.PortFile => $"端口文件 {Path.Combine(ServiceCatalog.StateDirectory, definition.ResolvePortFileName())} → http://127.0.0.1:<port>/health",
+            _ => "仅进程存活（显式配置）",
+        };
         logger.LogInformation(
-            "服务 {Name}：{File} {Args}（健康检查 {Health}）",
+            "服务 {Name}：{File} {Args}（默认启用 {Enabled}；健康检查：{Health}）",
             definition.Name,
             definition.FileName,
             string.Join(' ', definition.Arguments),
-            definition.HealthUrl ?? "无");
+            definition.EnabledByDefault ? "是" : "否",
+            health);
     }
 
     return definitions.Count > 0 ? 0 : 3;
 }
 
 // ---- 启动受管服务 ----
-var allDefinitions = ServiceCatalog.Create();
+var allDefinitions = ServiceCatalog.Create(out var catalogNotes);
+foreach (var note in catalogNotes)
+{
+    logger.LogWarning("服务目录提示：{Note}", note);
+}
+
 var selected = options.Only.Count > 0
     ? allDefinitions.Where(d => options.Only.Contains(d.Name, StringComparer.OrdinalIgnoreCase)).ToList()
     : allDefinitions.Where(d => d.EnabledByDefault).ToList();

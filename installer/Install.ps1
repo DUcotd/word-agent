@@ -226,7 +226,7 @@ if ($node.Found -and $node.Major -ge 20) {
     [void]$blockers.Add($node.Message)
 }
 
-foreach ($key in @('Addin', 'Gateway', 'Bridge', 'Host', 'PdfAnalyzer')) {
+foreach ($key in @('Addin', 'Gateway', 'Bridge', 'Host', 'PdfAnalyzer', 'ServeAddin')) {
     $path = $layout[$key]
     if (Test-Path -LiteralPath $path) {
         Write-Ok ($key + ' 安装源存在：' + $path)
@@ -398,7 +398,7 @@ try {
         $shortcut.TargetPath = $hostExe
         $shortcut.Arguments = '--tray'
         $shortcut.WorkingDirectory = (Split-Path -Parent $hostExe)
-        $shortcut.Description = 'Word Agent 后台服务（Word Bridge / PDF Analyzer / Gateway）'
+        $shortcut.Description = 'Word Agent 后台服务（Word Bridge / PDF Analyzer / Gateway / 加载项静态与代理服务）'
         $shortcut.IconLocation = $hostExe
         $shortcut.Save()
     }
@@ -456,8 +456,26 @@ try {
         Invoke-Step -Name '启动 WordAgentHost（后台）' -Optional -Action {
             if (-not (Test-Path -LiteralPath $hostExe)) { throw ('找不到 ' + $hostExe) }
             $arguments = @('--tray')
-            Start-Process -FilePath $hostExe -ArgumentList $arguments -WorkingDirectory (Split-Path -Parent $hostExe) -WindowStyle Hidden | Out-Null
-            Start-Sleep -Seconds 2
+            # Host 会读取 install.json 的 addinPort；这里同时把端口写进子进程环境，双保险。
+            $previousAddinPort = $env:WORDAGENT_ADDIN_PORT
+            $env:WORDAGENT_ADDIN_PORT = [string]$AddinPort
+            try {
+                Start-Process -FilePath $hostExe -ArgumentList $arguments -WorkingDirectory (Split-Path -Parent $hostExe) -WindowStyle Hidden | Out-Null
+            }
+            finally {
+                $env:WORDAGENT_ADDIN_PORT = $previousAddinPort
+            }
+            # Host 会拉起 Bridge / PDF Analyzer / Gateway / 加载项静态+代理服务；等加载项 HTTPS 就绪再报告结果。
+            $addinReady = $false
+            for ($attempt = 0; $attempt -lt 20; $attempt++) {
+                Start-Sleep -Milliseconds 500
+                if (Test-AddinServerHealth -Port $AddinPort) { $addinReady = $true; break }
+            }
+            if ($addinReady) {
+                Write-Detail ('加载项服务已就绪：https://localhost:' + $AddinPort + '/')
+            } else {
+                Write-Warn ('WordAgentHost 已启动，但 https://127.0.0.1:' + $AddinPort + '/healthz 尚未响应；请查看 ' + (Join-Path $stateDir 'logs') + ' 下的 host/addin 日志。')
+            }
             Write-Detail '已启动；日志见 ' + (Join-Path $stateDir 'logs')
         }
     }

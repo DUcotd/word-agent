@@ -93,6 +93,12 @@ if ($installInfo) {
 
 $issues = New-Object System.Collections.ArrayList
 
+# 安装记录里的 addinPort 用于最后验证加载项服务确实已随进程停止（默认 3443，与 Install.ps1 一致）。
+$addinPort = 3443
+if ($installInfo -and $installInfo.addinPort) {
+    try { $addinPort = [int]$installInfo.addinPort } catch { $addinPort = 3443 }
+}
+
 # ---------------------------------------------------------------------------
 # 1. 停止进程
 # ---------------------------------------------------------------------------
@@ -361,7 +367,7 @@ if ($SkipVerify) {
         Write-Ok ('目录：用户数据按预期保留在 ' + $stateDir)
     }
 
-    # (c) 进程
+    # (c) 进程（含打包后的 gateway.exe / wordagent-pdf-analyzer.exe 与 node serve-addin.mjs）
     $procsLeft = @(Get-WordAgentProcesses -AppDir $InstallDir)
     if ($procsLeft.Count -eq 0) {
         Write-Ok '进程：无 Word Agent 相关进程'
@@ -370,6 +376,16 @@ if ($SkipVerify) {
             Write-Fail ('进程残留：' + $proc.Name + ' (pid=' + $proc.Id + ')')
         }
         [void]$issues.Add('进程残留 ' + $procsLeft.Count + ' 个')
+    }
+
+    # (c2) 加载项静态+代理服务必须随 Host/子进程退出而不可达（否则任务窗格还能被旧服务打开）。
+    if ($KeepProcesses) {
+        Write-Warn '已指定 -KeepProcesses：跳过加载项服务可达性验证。'
+    } elseif (Test-AddinServerHealth -Port $addinPort) {
+        Write-Fail ('加载项服务仍在响应：https://127.0.0.1:' + $addinPort + '/healthz')
+        [void]$issues.Add('加载项服务残留')
+    } else {
+        Write-Ok ('服务：https://127.0.0.1:' + $addinPort + '/ 已无加载项服务响应')
     }
 
     # (d) 安装 journal：卸载成功后不应再留下可回滚记录

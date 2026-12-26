@@ -73,13 +73,20 @@ export function joinUrl(baseUrl: string, path: string): string {
 /**
  * 本地服务端口 → 同源代理前缀。
  *
- * 与 vite.config.ts 的 server.proxy 一一对应。改这里要同步改那里。
+ * 与 vite.config.ts 的 server.proxy 一一对应；打包后由 installer/package/serve-addin.mjs
+ * 提供同名前缀的反向代理（端口映射表在 mixedContent.test.ts 里三处互相校验）。
  */
 const PROXY_BY_PORT: Record<string, string> = {
   "5178": "/__gw",
   "5180": "/__pdf",
   "5181": "/__bridge",
 };
+
+/** 开发期 Vite 固定监听 https://localhost:3000；其余 https 来源视为打包后的加载项服务。 */
+function isViteDevOrigin(): boolean {
+  const host = window.location.host;
+  return host === "localhost:3000" || host === "127.0.0.1:3000";
+}
 
 /**
  * 把 http 本地地址改写成同源代理路径。
@@ -92,7 +99,16 @@ const PROXY_BY_PORT: Record<string, string> = {
  * 侧栏却显示「连不上本地 Gateway」，用户会以为服务没启动。
  *
  * 改写后：https://localhost:3000/__gw/health —— 同源、无混合内容、无跨域预检。
- * 端口不在表里的地址原样返回：那是用户自己配的远程服务，不该被改写。
+ * 非回环地址（用户自己配的远程服务）原样返回，不该被改写。
+ *
+ * Gateway / PDF Analyzer 的本地端口固定（5178 / 5180），两个环境映射一致。
+ * Word Bridge 开发期走 Vite 代理的 5181（旧版默认端口 5179 也归到 Bridge）；
+ * 打包后 Bridge 每次启动监听随机端口并写入 bridge.port，用户按设置提示填的是
+ * http://127.0.0.1:<随机端口>，而打包后的 serve-addin.mjs 会在每次请求时重新读取
+ * bridge.port 决定 /__bridge 的上游端口。因此打包环境下其余回环端口都改写成
+ * /__bridge —— 否则直连随机端口的 http 地址会被混合内容策略拦截，Bridge 功能全灭。
+ * 开发环境仍只改写已知端口：Vite 代理目标是写死的 5181，乱改写只会把用户自配的
+ * 其它本地服务错送到 Bridge。
  */
 export function resolveBaseUrl(baseUrl: string): string {
   const base = baseUrl.replace(/\/+$/, "");
@@ -103,11 +119,14 @@ export function resolveBaseUrl(baseUrl: string): string {
   if (typeof window === "undefined" || window.location.protocol !== "https:") return base;
   const match = /^http:\/\/(?:127\.0\.0\.1|localhost):(\d+)$/i.exec(base);
   if (!match) return base;
+  const port = match[1] ?? "";
+  if (port === "5178") return "/__gw";
+  if (port === "5180") return "/__pdf";
   // Earlier versions saved 5179 as the local development default.
-  const legacyDevPort = match[1] === "5179" && window.location.host === "localhost:3000" && import.meta.env.DEV;
-  const port = legacyDevPort ? "5181" : match[1];
-  const prefix = PROXY_BY_PORT[port ?? ""];
-  return prefix ?? base;
+  if (port === "5181" || (port === "5179" && isViteDevOrigin() && import.meta.env.DEV)) return "/__bridge";
+  if (isViteDevOrigin()) return base;
+  // 打包后的加载项：剩余的回环端口只可能是 Bridge 的随机端口（代理从 bridge.port 解析）。
+  return "/__bridge";
 }
 
 /** 统一请求：超时、取消、错误归一化。所有失败都抛 LocalServiceError。 */

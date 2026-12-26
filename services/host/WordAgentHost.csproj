@@ -33,4 +33,15 @@
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!--
+      tests/ 是独立的测试项目（自己的 csproj），不能被 Host 项目的默认 Compile 通配符吸进来：
+      否则 Host 入口会被测试 Program.Main 顶掉，测试代码也会被编进要发布的 exe。
+    -->
+    <Compile Remove="tests\**\*.cs" />
+    <None Remove="tests\**" />
+    <!-- Host 行为测试（services/host/tests）直接验证内部的服务目录解析与监督器状态机。 -->
+    <InternalsVisibleTo Include="WordAgentHost.Tests" />
+  </ItemGroup>
+
 </Project>

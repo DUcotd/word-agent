@@ -614,21 +614,28 @@ function Get-WordAgentProcesses {
 
     if ($SkipNode) { return $result }
 
-    # node 进程：只有命令行里出现本产品目录才算，避免误杀用户自己的 node。
+    # node / 打包后的 gateway.exe / wordagent-pdf-analyzer.exe：
+    # 只有命令行或可执行路径落在本产品目录内才算，避免误杀用户自己的 node 或开发期直接跑在仓库里的 gateway。
+    # serve-addin.mjs 是安装后的加载项静态+代理服务入口（安装布局独有），出现即算本产品。
     $needle = 'WordAgent'
     if ($AppDir) { $needle = $AppDir }
-    $nodeProcs = Get-CimInstance -ClassName Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue
-    foreach ($p in $nodeProcs) {
+    $serviceProcs = Get-CimInstance -ClassName Win32_Process -Filter "Name = 'node.exe' OR Name = 'gateway.exe' OR Name = 'wordagent-pdf-analyzer.exe'" -ErrorAction SilentlyContinue
+    foreach ($p in $serviceProcs) {
         $cmd = [string]$p.CommandLine
-        if ($cmd -and ($cmd.IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0 -or
-                        $cmd.IndexOf('serve-addin.mjs', [System.StringComparison]::OrdinalIgnoreCase) -ge 0)) {
-            [void]$result.Add([pscustomobject]@{
-                Id      = [int]$p.ProcessId
-                Name    = 'node'
-                Kind    = 'node'
-                Command = $cmd
-            })
+        $exe = [string]$p.ExecutablePath
+        $isNode = ([string]$p.Name -ieq 'node.exe')
+        $matchesProduct = (($cmd + ' ' + $exe).IndexOf($needle, [System.StringComparison]::OrdinalIgnoreCase) -ge 0)
+        if ($isNode -and $cmd -and $cmd.IndexOf('serve-addin.mjs', [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $matchesProduct = $true
         }
+        if (-not $matchesProduct) { continue }
+        $display = if ($isNode) { 'node' } else { [string]$p.Name }
+        [void]$result.Add([pscustomobject]@{
+            Id      = [int]$p.ProcessId
+            Name    = $display
+            Kind    = 'node'
+            Command = $cmd
+        })
     }
 
     return $result
@@ -660,4 +667,40 @@ function Stop-WordAgentProcesses {
         Start-Sleep -Milliseconds 800
     }
     return $procs.Count
+}
+
+<#
+    探测本机加载项静态/代理服务是否在运行（安装后验证用）。
+    目标固定为 127.0.0.1 上的自签证书 HTTPS：只在本进程内临时忽略证书校验，读完立即恢复原回调；
+    不修改系统信任设置、不走系统代理、不访问任何非回环地址。返回 $true 表示确认是本产品的 addin 服务。
+#>
+function Test-AddinServerHealth {
+    param(
+        [int]$Port = 3443,
+        [int]$TimeoutMs = 1500
+    )
+    $previous = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
+    try {
+        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+        $request = [System.Net.WebRequest]::Create(('https://127.0.0.1:' + $Port + '/healthz'))
+        $request.Method = 'GET'
+        $request.Timeout = $TimeoutMs
+        $request.ReadWriteTimeout = $TimeoutMs
+        $request.Proxy = $null
+        $response = $request.GetResponse()
+        try {
+            $reader = New-Object System.IO.StreamReader($response.GetResponseStream())
+            try { $body = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            return ($body -match 'word-agent-addin-server')
+        }
+        finally {
+            $response.Close()
+        }
+    }
+    catch {
+        return $false
+    }
+    finally {
+        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $previous
+    }
 }

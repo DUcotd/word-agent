@@ -66,12 +66,60 @@ if (-not $SkipTests) {
         $failed = $true
     }
 
+    Invoke-Step "word-agent-host tests build" {
+        # 与 bridge tests 相同：先清理，避免 ProjectReference 的 deps.json 在增量构建后缺失（MSB3030）。
+        Remove-Item (Join-Path $repoRoot "services\host\tests\bin"), (Join-Path $repoRoot "services\host\tests\obj") -Recurse -Force -ErrorAction SilentlyContinue
+        & $dotnetExe build (Join-Path $repoRoot "services\host\tests\WordAgentHost.Tests.csproj") --nologo -v q
+    }
+
+    Write-Host ""
+    Write-Host "=== word-agent-host tests ===" -ForegroundColor Cyan
+    $hostTests = Get-ChildItem (Join-Path $repoRoot "services\host\tests\bin") -Recurse -Filter "WordAgentHost.Tests.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($hostTests) {
+        & $hostTests.FullName
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+    }
+    else {
+        Write-Host "未找到 Host 测试可执行文件" -ForegroundColor Red
+        $failed = $true
+    }
+
+    Write-Host ""
+    Write-Host "=== packaged add-in server tests (node:test) ===" -ForegroundColor Cyan
+    $nodeCmd = Get-Command node.exe -ErrorAction SilentlyContinue
+    if ($nodeCmd) {
+        Push-Location $repoRoot
+        & $nodeCmd.Source --test (Join-Path $repoRoot "installer\package\serve-addin.test.mjs")
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+        Pop-Location
+    }
+    else {
+        Write-Host "未找到 node.exe，无法运行打包加载项服务测试" -ForegroundColor Red
+        $failed = $true
+    }
+
     Write-Host ""
     Write-Host "=== pdf-analyzer tests ===" -ForegroundColor Cyan
-    Push-Location (Join-Path $repoRoot "services\pdf-analyzer")
-    & "D:\miniforge3\python.exe" run_tests.py
-    if ($LASTEXITCODE -ne 0) { $failed = $true }
-    Pop-Location
+    # Python 解析顺序：WORDAGENT_PYTHON → 本机 D:\miniforge3 → PATH 上的 python.exe
+    $pythonExe = $env:WORDAGENT_PYTHON
+    if (-not $pythonExe) {
+        $bundledPython = "D:\miniforge3\python.exe"
+        if (Test-Path -LiteralPath $bundledPython) { $pythonExe = $bundledPython }
+        else {
+            $pythonCmd = Get-Command python.exe -ErrorAction SilentlyContinue
+            if ($pythonCmd) { $pythonExe = $pythonCmd.Source }
+        }
+    }
+    if ($pythonExe) {
+        Push-Location (Join-Path $repoRoot "services\pdf-analyzer")
+        & $pythonExe run_tests.py
+        if ($LASTEXITCODE -ne 0) { $failed = $true }
+        Pop-Location
+    }
+    else {
+        Write-Host "未找到 Python（可用 WORDAGENT_PYTHON 指定），无法运行 pdf-analyzer 测试" -ForegroundColor Red
+        $failed = $true
+    }
 }
 
 Write-Host ""
