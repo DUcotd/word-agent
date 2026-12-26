@@ -811,9 +811,15 @@ export function rollbackStepsForFailure(
   return succeeded + partial;
 }
 
-/** 已成功执行的那些操作一共产生了多少个撤销步。 */
+/**
+ * 已成功执行的那些操作一共产生了多少个撤销步。
+ *
+ * 失败结果即使带着 undoSteps（批量写入中途失败时的部分写入）也不在这里计入：
+ * 那部分由 rollbackStepsForFailure 的 partialSteps 参数单独加一次。
+ * 否则同一批已写入的步骤会被算两遍，回滚会多退用户自己的编辑。
+ */
 export function sumUndoSteps(results: readonly OperationResult[]): number {
-  return results.reduce((sum, r) => sum + (r.undoSteps ?? (r.ok ? 1 : 0)), 0);
+  return results.reduce((sum, r) => (r.ok ? sum + (r.undoSteps ?? 1) : sum), 0);
 }
 
 export function undoStepsOf(result: { data?: unknown }): number {

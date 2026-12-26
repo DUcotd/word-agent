@@ -55,6 +55,11 @@ describe("sumUndoSteps", () => {
     expect(sumUndoSteps([ok(2), fail, ok(1)])).toBe(3);
   });
 
+  it("失败结果自带 undoSteps（部分写入）也不在 sumUndoSteps 里重复计", () => {
+    const partialFail: OperationResult = { operationId: "f", tool: "t", ok: false, durationMs: 1, undoSteps: 3, partial: true };
+    expect(sumUndoSteps([ok(2), partialFail])).toBe(2);
+  });
+
   it("成功但没记 undoSteps 时按 1 算（保守）", () => {
     expect(sumUndoSteps([ok(), ok()])).toBe(2);
   });

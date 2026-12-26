@@ -440,12 +440,8 @@ describe("逐条执行、失败回滚与取消", () => {
     expect(result.results[1]?.changedTargets).toEqual(["p_2", "p_3", "p_4"]);
     expect(result.message).toContain("这一步已经写入了 3 处，已计入回滚");
     expect(result.message).toContain("文档已回到执行前状态");
-    /*
-     * 迁移前既有的记账口径：失败结果自身带 undoSteps=3 会被 sumUndoSteps 计入，
-     * 再叠加 partialSteps=3 → 共 8 步（成功 2 + 失败确认 3 + 失败结果已计入 3）。
-     * 见 M2-KERNEL-API.md「遗留」；本次保持行为等价，未改口径。
-     */
-    expect(undoCalls).toEqual([8]);
+    // 成功操作 2 步 + 失败这一步确认写入的 3 步 = 5 步；失败结果自带的 undoSteps 不重复计。
+    expect(undoCalls).toEqual([5]);
   });
 
   it("写入结果未知（writeUncertain）时不猜撤销步数，只提示核对文档", async () => {
