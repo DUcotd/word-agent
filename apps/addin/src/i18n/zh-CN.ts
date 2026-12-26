@@ -375,7 +375,6 @@ export const zhCN = {
   "settings.provider": "供应商",
   "settings.temperature": "温度",
   "settings.maxTokens": "最大 Token",
-  "settings.runMode": "默认运行模式",
   "settings.retentionDays": "快照保留天数",
   "settings.diskLimit": "快照磁盘上限 (MB)",
   "settings.persistSnapshots": "持久化快照",

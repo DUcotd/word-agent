@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React from "react";
 import {
   Badge,
   Button,
@@ -21,21 +21,7 @@ import {
 } from "@fluentui/react-components";
 import type { CapabilityRecord } from "@word-agent/protocol";
 import { t } from "../i18n/index.js";
-import { describeOfficeConnectionIssue } from "../office/host.js";
-import { useAppStore } from "../state/store.js";
-import { runDiagnostics } from "./probes.js";
-import {
-  buildEnvironment,
-  buildReport,
-  deliverPhase0Report,
-  exportPhase0Report,
-  loadCollectorUrl,
-  saveCollectorUrl,
-  type Phase0Report,
-  type ModificationTestResult,
-} from "./report.js";
-import { getCollectorHealth } from "./collector.js";
-import { loadBridgeToken, loadBridgeUrl, loadPdfToken, loadPdfUrl } from "../state/settings.js";
+import { useDiagnosticsController, type DiagnosticsAdapterOverrides } from "../controllers/diagnosticsController.js";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", gap: "10px", paddingBottom: "20px" },
@@ -70,145 +56,46 @@ const STATUS_KEY: Record<CapabilityRecord["status"], "diag.status.available" | "
   "version-dependent": "diag.status.versionDependent",
 };
 
+export interface DiagnosticsPanelProps {
+  /** 测试注入点：默认使用真实探针 / 报告 / 收集器 / 下载适配器。 */
+  adapters?: DiagnosticsAdapterOverrides;
+}
+
 /**
- * Phase 0 诊断页。
+ * Phase 0 诊断页（纯展示层）。
+ *
+ * M3 起收集器探测、探针运行、报告组装/写回能力矩阵、投递与导出都在
+ * diagnosticsController 中；本组件只渲染结论/明细并调用动作。
  *
  * 两条硬性规则体现在 UI 上：
  * 1. 修改类测试的勾选框**必须**由用户手动点（不记忆、不默认勾选）；
  * 2. 报告导出按钮在探测完成前禁用——不允许导出半成品报告让人误读为结论。
  */
-export function DiagnosticsPanel(): React.ReactElement {
+export function DiagnosticsPanel({ adapters }: DiagnosticsPanelProps = {}): React.ReactElement {
   const styles = useStyles();
-  const { state, dispatch } = useAppStore();
-  const [running, setRunning] = useState(false);
-  const [progress, setProgress] = useState<string>("");
-  const [report, setReport] = useState<Phase0Report | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [confirmedIsolated, setConfirmedIsolated] = useState(false);
-  const [runModification, setRunModification] = useState(false);
-  const [collectorUrl, setCollectorUrl] = useState(loadCollectorUrl());
-  const [collectorOnline, setCollectorOnline] = useState<boolean | null>(null);
-  const [delivery, setDelivery] = useState<{ channel: string; delivered: boolean; detail: string } | null>(null);
-  const wordReady = state.host?.isWord === true;
-
-  // 进入诊断页时探测一次收集器：让用户在点"开始探测"之前就知道报告会送去哪。
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const health = await getCollectorHealth(collectorUrl);
-      if (!cancelled) setCollectorOnline(health !== null);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [collectorUrl]);
-
-  const capabilityRows = useMemo(() => {
-    if (!report) return [];
-    return [...report.capabilities].sort((a, b) => a.id.localeCompare(b.id));
-  }, [report]);
-
-  const run = useCallback(async () => {
-    if (!state.host || !state.session) {
-      setError(t("diag.notReady"));
-      return;
-    }
-    setRunning(true);
-    setError(null);
-    setProgress("");
-    // 修改测试必须双重条件：显式选择运行 + 勾选"独立测试文档"，缺一即跳过。
-    const modificationAuthorized = state.host.isWord && runModification && confirmedIsolated;
-    const testDocument = {
-      fileName: state.host.fullName ?? t("diag.unsavedDocument"),
-      readOnly: state.host.readOnly,
-      confirmedIsolated: modificationAuthorized,
-    };
-    const hostDiagnostics = {
-      host: state.host.host,
-      platform: state.host.platform,
-      officeVersion: state.host.officeVersion,
-      wordBuild: state.host.wordBuild ?? undefined,
-      requirementSets: {},
-      locale: state.host.locale,
-      isReadOnly: state.host.readOnly,
-      fullName: state.host.fullName,
-    };
-    try {
-      const result = await runDiagnostics({
-        host: hostDiagnostics,
-        officeIssue: describeOfficeConnectionIssue(state.host),
-        session: state.session,
-        testDocument,
-        // 首屏耗时由 main.tsx 在首次渲染后写入 window，避免把性能数据放进 React 状态。
-        firstPaintMs:
-          (window as unknown as { __waFirstPaintMs?: number }).__waFirstPaintMs ??
-          (typeof performance !== "undefined" ? Math.round(performance.now()) : 0),
-        bridge: { baseUrl: loadBridgeUrl(), token: loadBridgeToken() },
-        pdfAnalyzer: { baseUrl: loadPdfUrl(), token: loadPdfToken() },
-        runModification: modificationAuthorized,
-        onProgress: setProgress,
-      });
-
-      const built = buildReport({
-        probeVersion: result.probeVersion,
-        environment: buildEnvironment({
-          host: hostDiagnostics,
-          userAgent: state.host.userAgent,
-          locale: state.host.locale,
-          testDocument,
-        }),
-        requirementSets: result.requirementSets,
-        capabilities: result.capabilities,
-        probes: result.probes,
-        performance: result.performance,
-        fileExports: result.fileExports,
-        comBridge: result.comBridge,
-        pdfAnalyzer: result.pdfAnalyzer,
-        skills: result.skills,
-        modificationTests: result.modificationTests,
-      });
-      setReport(built);
-
-      /*
-       * 把实测结论写回全局能力矩阵。
-       *
-       * 启动时只做了要求集声明探测（零副作用）；真正的实测探针
-       * （Range.pages / Document.undo / Window.view 等）在这里跑。
-       * 不写回 store 的话，诊断页跑完"全绿"，而工具层仍然按"未探测=不可用"
-       * 收缩工具列表——用户会觉得"诊断说能用，怎么还是不给用"。
-       */
-      const probedAt = new Date().toISOString();
-      dispatch({
-        type: "capabilities/set",
-        matrix: {
-          host: hostDiagnostics,
-          capabilities: Object.fromEntries(result.capabilities.map((record) => [record.id, record])),
-          probedAt,
-          probeVersion: result.probeVersion,
-        },
-      });
-
-      if (result.warnings.length > 0) {
-        dispatch({ type: "banner/set", banner: { kind: "warning", message: result.warnings.join("；") } });
-      }
-      // 运行结束自动投递：先试收集器，失败降级为本地下载，结果如实回报给用户。
-      const delivered = await deliverPhase0Report(built, { collectorUrl });
-      setDelivery(delivered);
-    } catch (caught) {
-      setError((caught as Error).message);
-    } finally {
-      setRunning(false);
-      setProgress("");
-    }
-  }, [collectorUrl, confirmedIsolated, dispatch, runModification, state.host, state.session]);
-
-  const exportReport = useCallback(() => {
-    if (!report) return;
-    exportPhase0Report(report);
-  }, [report]);
-
-  const modificationRows: ModificationTestResult[] = report?.modificationTests ?? [];
-
+  const {
+    running,
+    progress,
+    report,
+    error,
+    confirmedIsolated,
+    runModification,
+    collectorUrl,
+    collectorOnline,
+    delivery,
+    wordReady,
+    capabilityRows,
+    modificationRows,
+    testDocumentName,
+    testDocumentReadOnly,
+    run,
+    exportReport,
+    updateCollectorUrl,
+    setRunModification,
+    setConfirmedIsolated,
+  } = useDiagnosticsController({ adapters });
+  // 收集器探测、探针运行、报告组装/写回、投递与导出均在 diagnosticsController 中；
+  // 本组件只负责渲染结论文案与明细表格，并调用动作。
   return (
     <div className={styles.root}>
       <div className={styles.header}>
@@ -225,13 +112,7 @@ export function DiagnosticsPanel(): React.ReactElement {
       </div>
 
       <Field label={t("diag.collectorLabel")} hint={t("diag.collectorHint")}>
-        <Input
-          value={collectorUrl}
-          onChange={(_, data) => {
-            setCollectorUrl(data.value);
-            saveCollectorUrl(data.value);
-          }}
-        />
+        <Input value={collectorUrl} onChange={(_, data) => updateCollectorUrl(data.value)} />
       </Field>
       <div className={styles.hint}>
         {t("diag.collectorStatus")}
@@ -258,11 +139,7 @@ export function DiagnosticsPanel(): React.ReactElement {
         <Checkbox
           checked={runModification}
           disabled={!wordReady}
-          onChange={(_, data) => {
-            setRunModification(data.checked === true);
-            // 关闭修改测试时同时撤销确认，避免"确认状态"被记住。
-            if (data.checked !== true) setConfirmedIsolated(false);
-          }}
+          onChange={(_, data) => setRunModification(data.checked === true)}
           label={t("diag.modification")}
         />
         {runModification && (
@@ -278,8 +155,8 @@ export function DiagnosticsPanel(): React.ReactElement {
           </>
         )}
         <span className={styles.hint}>
-          {t("diag.testDocument")}：{state.host?.fullName ?? t("diag.unsavedDocument")}
-          {state.host?.readOnly ? ` · ${t("app.readonly")}` : ""}
+          {t("diag.testDocument")}：{testDocumentName}
+          {testDocumentReadOnly ? ` · ${t("app.readonly")}` : ""}
         </span>
       </div>
 

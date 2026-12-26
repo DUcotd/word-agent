@@ -377,7 +377,6 @@ export const enUS: Record<MessageKey, string> = {
   "settings.provider": "Provider",
   "settings.temperature": "Temperature",
   "settings.maxTokens": "Max tokens",
-  "settings.runMode": "Default run mode",
   "settings.retentionDays": "Snapshot retention (days)",
   "settings.diskLimit": "Snapshot disk limit (MB)",
   "settings.persistSnapshots": "Persist snapshots",

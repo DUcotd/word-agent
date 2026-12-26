@@ -30,7 +30,7 @@ describe("计划执行不能吞掉 warnings 与 verification", () => {
   const executor = readFileSync(resolve(engineRoot, "execution/planExecutor.ts"), "utf8");
   const wrapper = read("agent/planExecutor.ts");
   const card = read("ui/EditPlanCard.tsx");
-  const store = read("state/store.tsx");
+  const store = [read("state/store.tsx"), read("state/slices/plan.ts")].join("\n");
 
   it("OperationResult 结构里带这两个字段", () => {
     const block = /export interface OperationResult \{([\s\S]*?)\n\}/.exec(executor)?.[1] ?? "";

@@ -55,12 +55,11 @@ const SETTINGS_FIELDS: ReadonlyArray<keyof Settings> = [
   "temperature",
   "maxTokens",
   "locale",
-  "runModeDefault",
   "persistSnapshots",
 ];
 
-/** 允许"只写不读"的位置：设置页本身负责编辑，settings.ts 负责解析与持久化。 */
-const WRITER_ONLY = ["SettingsPanel.tsx", "settings.ts"];
+/** 允许"只写不读"的位置：设置页及其控制器负责编辑，settings.ts 负责解析与持久化。 */
+const WRITER_ONLY = ["SettingsPanel.tsx", "settingsController.ts", "settings.ts"];
 
 const sources = collectSources();
 
@@ -85,8 +84,13 @@ describe("每个设置项都必须在某处被真正使用", () => {
   });
 
   it("隐私开关 persistSnapshots 真的被读取并传入执行层", () => {
-    const planCard = sources.find((f) => f.path.endsWith("EditPlanCard.tsx"));
-    expect(planCard?.text).toContain("persistSnapshots");
+    /*
+     * M3：执行编排从 EditPlanCard 迁到 planController。隐私开关必须由控制器
+     * 原样组装进执行上下文，再交给 agent/planExecutor 薄包装与引擎。
+     */
+    const planController = sources.find((f) => f.path.endsWith("planController.ts"));
+    expect(planController?.text).toMatch(/persistSnapshots:\s*state\.settings\.persistSnapshots/);
+    expect(planController?.text).toMatch(/executePlan\(\s*authorized,\s*ctx,/);
     /*
      * 执行内核在 M2 迁到 packages/engine：由内核读取 ctx.persistSnapshots 决定是否采集快照
      *（关闭时连 captureSnapshot 端口都不会被调用）。addin 薄包装必须把 ctx 原样交给内核，

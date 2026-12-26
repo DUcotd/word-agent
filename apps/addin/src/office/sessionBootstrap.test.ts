@@ -18,13 +18,16 @@ import { setLocale } from "../i18n/index.js";
  * 所以这里守两件事：
  * 1. 会话建立只碰 WordApi 1.1 的东西；
  * 2. 会话建立失败不能让索引陪葬。
+ *
+ * M3：启动编排迁到 appController + useAppBootstrap；第二条以及 docx 兜底、
+ * 通道失败文案已由 appController.test.ts / App.test.tsx 行为覆盖。
+ * 本文件保留 session.ts 的 API 面静态守卫与失败文案行为测试。
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
 const read = (rel: string): string => readFileSync(resolve(here, rel), "utf8");
 
 const sessionSource = read("session.ts");
-const appSource = read("../App.tsx");
 
 describe("会话建立只依赖最老的 WordApi", () => {
   it("不再从 Word 读取 fullName / isReadOnly", () => {
@@ -50,34 +53,6 @@ describe("会话建立只依赖最老的 WordApi", () => {
 
   it("读取路径只剩 body.paragraphs", () => {
     expect(sessionSource).toMatch(/context\.document\.body\.paragraphs/);
-  });
-});
-
-describe("会话建立失败不能挡住索引", () => {
-  it("App 使用降级会话工厂，而不是裸调 tracker.create()", () => {
-    /*
-     * 断言的是"调用形态"而不是"名字出现过"：
-     * 只有形如 `const { tracker, degraded } = await createSessionResilient(host)`
-     * 才既拿到了 tracker，也拿到了降级警告——裸调 create() 拿不到 degraded。
-     */
-    expect(appSource).toMatch(/const \{ tracker, degraded \} = await createSessionResilient\(host\);/);
-  });
-
-  it("降级会话的警告会进入快照警告", () => {
-    expect(appSource).toMatch(/degraded \? \[degraded, \.\.\.read\.warnings\]/);
-  });
-
-  it("最后一级降级是直接读 .docx 字节，而不是再绕一次对象模型", () => {
-    /*
-     * 前四级全在 Office.js 的 OOXML 对象模型里。模型罢工时它们会**一起**失败，
-     * 所以必须有一条完全不同的通道。断言的是调用形态：出现 label: "docx" 的尝试。
-     */
-    expect(appSource).toMatch(/\{ label: "docx", run: \(\) => indexFromDocxFile\(session\) \}/);
-  });
-
-  it("索引失败前先探测通道", () => {
-    expect(appSource).toMatch(/const channel = await probeWordChannel\(\)/);
-    expect(appSource).toMatch(/describeIndexFailure\(error as Error, channel\)/);
   });
 });
 

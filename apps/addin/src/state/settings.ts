@@ -7,8 +7,6 @@
  * 安全约束：API Key 只允许存内存或 sessionStorage，绝不进 localStorage、绝不进日志。
  */
 
-export type RunMode = "ask" | "edit" | "agent";
-
 export interface Settings {
   gatewayUrl: string;
   providerId: string;
@@ -16,7 +14,6 @@ export interface Settings {
   temperature: number;
   maxTokens: number;
   locale: "zh-CN" | "en-US";
-  runModeDefault: RunMode;
   /**
    * 是否允许把执行前快照写到 Gateway 磁盘。
    *
@@ -52,7 +49,6 @@ export const DEFAULT_SETTINGS: Settings = {
   temperature: 0.2,
   maxTokens: 8192,
   locale: "zh-CN",
-  runModeDefault: "ask",
   persistSnapshots: true,
   // 默认空：从未确认过任何外发目的地。
   vendorConsentTarget: "",
@@ -131,9 +127,8 @@ export function validateSettings(input: unknown): { ok: true; value: Settings } 
   } else if (raw.maxTokens !== undefined) errors.push("maxTokens 必须是正整数");
 
   if (raw.locale === "zh-CN" || raw.locale === "en-US") value.locale = raw.locale;
-  if (raw.runModeDefault === "ask" || raw.runModeDefault === "edit" || raw.runModeDefault === "agent") {
-    value.runModeDefault = raw.runModeDefault;
-  }
+  // 旧版本的三模式开关（runModeDefault）已随 M3 删除：聊天面板从未读取它。
+  // 读到旧设置时按未知字段忽略，不报错，也不写回新设置。
   if (typeof raw.persistSnapshots === "boolean") value.persistSnapshots = raw.persistSnapshots;
   if (typeof raw.vendorConsentTarget === "string") value.vendorConsentTarget = raw.vendorConsentTarget.trim();
 

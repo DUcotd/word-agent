@@ -1,12 +1,9 @@
-import React, { useCallback, useState } from "react";
+import React from "react";
 import { Badge, Button, MessageBar, MessageBarBody, makeStyles, tokens } from "@fluentui/react-components";
 import type { TransactionState } from "@word-agent/protocol";
 import { t } from "../i18n/index.js";
 import type { OperationLogEntry } from "../state/store.js";
-import { redoDocument, undoDocument } from "../office/undo.js";
-import { compareDocumentIdentity, planRestore, restoreWithBackup } from "../office/restoreWithBackup.js";
-import { restoreSnapshotAsCopy } from "../office/snapshot.js";
-import { loadGatewayToken, loadSettings } from "../state/settings.js";
+import { useOperationLogController, type OperationLogControllerProps } from "../controllers/operationLogController.js";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", gap: "4px" },
@@ -70,30 +67,10 @@ const STATE_LABEL: Record<TransactionState, string> = {
   Reconciling: "state.Reconciling",
 };
 
-export interface OperationLogProps {
+export interface OperationLogProps extends OperationLogControllerProps {
   entries: OperationLogEntry[];
   /** 是否显示组件自己的「操作记录」标题；外层折叠栏用 summary 时可关掉。 */
   showTitle?: boolean;
-  /** 当前 Word 是否支持 Document.undo/redo（WordApiDesktop 1.4）。 */
-  undoAvailable: boolean;
-  onUndo?: (txId: string) => void;
-  onRedo?: (txId: string) => void;
-  /** 撤销成功后通知外部刷新会话版本。 */
-  onAfterUndoRedo?: (kind: "undo" | "redo") => void;
-  /**
-   * 从快照恢复正文后通知外部重建索引。
-   *
-   * 必须重建：正文被整体替换后，所有 anchorId 全部失效；
-   * 不重建的话下一轮对话还在用旧映射，越改越偏。
-   */
-  onAfterRestore?: () => void;
-  /**
-   * 当前文档标识。
-   *
-   * 恢复前必须核对：历史会话里的快照属于**当时**那份文档，
-   * 而用户现在很可能已经打开了另一份。没有它就无法判断"能不能整体替换"。
-   */
-  currentDocumentId?: string | null;
 }
 
 /**
@@ -104,158 +81,18 @@ export interface OperationLogProps {
  * 撤销按钮的语义是"撤销这份计划里的 steps 步"：Word 的 undo(times) 是按**操作数**
  * 回退，而一份计划可能有十几步，所以按钮上显示的是该事务记录的操作数，
  * 用户看到的和实际回退的量才对得上。
+ *
+ * 展示组件：撤销/重做/恢复的编排（身份核对、确认框、undoDocument/redoDocument、
+ * restoreWithBackup、settings token）全部在 controllers/operationLogController.ts，
+ * 本文件只渲染条目与提示，并调用控制器动作。
  */
-export function OperationLog({
-  entries,
-  showTitle = true,
-  undoAvailable,
-  onUndo,
-  onRedo,
-  onAfterUndoRedo,
-  onAfterRestore,
-  currentDocumentId = null,
-}: OperationLogProps): React.ReactElement {
+export function OperationLog(props: OperationLogProps): React.ReactElement {
+  const { entries, showTitle = true, undoAvailable, ...controllerProps } = props;
   const styles = useStyles();
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "success" | "warning" | "error"; text: string } | null>(null);
-
-  const run = useCallback(
-    async (kind: "undo" | "redo", entry: OperationLogEntry) => {
-      if (busy || !undoAvailable || !entry.undoAvailable || entry.undoSteps === 0) return;
-
-      /*
-       * 撤销前必须核对文档身份。
-       *
-       * 撤销走的是 **Word 的撤销栈**，而撤销栈是"当前文档"的。
-       * 在文档 B 里点开文档 A 的历史记录、按 A 的步数回退 B 的撤销栈，
-       * 退掉的就是用户自己在 B 里的编辑——而界面上写的是"已撤销 N 步"。
-       *
-       * 身份不明时也拒绝（fail-closed）：宁可让用户回 Word 里手动按 Ctrl+Z，
-       * 也不能在不确定的文档上退别人的撤销栈。
-       */
-      const identity = compareDocumentIdentity(entry.documentId ?? null, currentDocumentId);
-      if (identity !== "same") {
-        setNotice({
-          kind: "warning",
-          text: t(identity === "different" ? "log.undoWrongDocument" : "log.undoUnknownDocument", {
-            expected: entry.documentId ?? "—",
-            current: currentDocumentId ?? "—",
-          }),
-        });
-        return;
-      }
-
-      setBusy(true);
-      setNotice(null);
-      /*
-       * 撤销按"写入次数"退，不是按"操作数"。
-       *
-       * 一个 format_text 带 12 个锚点 = 1 个操作、12 次 Word.run 写入。
-       * 用 operationCount 退只会退掉最后一段，剩下 11 段留在文档里——
-       * 而用户以为已经全部撤回。
-       */
-      const steps = Math.max(1, entry.undoSteps ?? entry.operationCount);
-      try {
-        const result = kind === "undo" ? await undoDocument(steps) : await redoDocument(steps);
-        if (result.ok) {
-          /*
-           * truncated = 实际退的步数少于请求的步数（中途撤销栈见底）。
-           * 这时候如果说"已撤销 12 步"（请求的是 20 步），用户会以为整份计划都退回去了。
-           */
-          setNotice({
-            kind: result.truncated ? "warning" : "success",
-            text: result.truncated
-              ? t("log.undoPartial", { done: result.times, requested: result.requested })
-              : t(kind === "undo" ? "log.undoDone" : "log.redoDone", { n: result.times }),
-          });
-          if (kind === "undo") onUndo?.(entry.txId);
-          else onRedo?.(entry.txId);
-          onAfterUndoRedo?.(kind);
-        } else {
-          // Word 返回 false 不是异常：说明没有可回退的内容，必须如实说明。
-          setNotice({ kind: "warning", text: t(kind === "undo" ? "log.undoNothing" : "log.redoNothing") });
-        }
-      } catch (error) {
-        setNotice({
-          kind: "error",
-          text: t(kind === "undo" ? "log.undoFailed" : "log.redoFailed", { message: (error as Error).message }),
-        });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [busy, currentDocumentId, onAfterUndoRedo, onRedo, onUndo, undoAvailable],
-  );
-
-  /**
-   * 从快照恢复。
-   *
-   * 与撤销的区别：撤销依赖 Word 的撤销栈（关掉 Word 就没了），
-   * 而快照存在 Gateway 上，跨会话有效。这是失败后的最后一道兜底。
-   *
-   * 恢复是**破坏性的**（整体替换正文），所以必须让用户确认。
-   */
-  const restore = useCallback(
-    async (entry: OperationLogEntry) => {
-      if (busy || !entry.snapshotId) return;
-
-      /*
-       * 先判断"能不能整体替换"，再问用户。
-       *
-       * 顺序很重要：如果先弹"将整体替换正文"的确认框，用户点了"确定"，
-       * 而实际上这份快照属于另一份文档——那个"确定"是在错误前提下给出的。
-       * 所以身份核对必须发生在任何确认之前。
-       */
-      const plan = planRestore({
-        snapshotDocumentId: entry.snapshotDocumentId ?? null,
-        currentDocumentId,
-      });
-
-      const confirmed = window.confirm(
-        plan.mode === "copy"
-          ? t("log.restoreCopyConfirm", { reason: plan.warning ?? "" })
-          : t("log.restoreConfirm"),
-      );
-      if (!confirmed) return;
-
-      setBusy(true);
-      setNotice(null);
-      try {
-        const gateway = { baseUrl: loadSettings().gatewayUrl, token: loadGatewayToken() };
-        // 先备份再恢复：让"恢复到执行前"本身也可以再恢复回去。
-        const result = await restoreWithBackup(
-          {
-            gateway,
-            snapshotId: entry.snapshotId,
-            snapshotDocumentId: entry.snapshotDocumentId ?? null,
-            currentDocumentId,
-          },
-          // 跨文档时恢复成独立副本：当前文档一个字节都不动。
-          { restoreAsCopy: restoreSnapshotAsCopy },
-        );
-
-        setNotice({
-          kind: result.mode === "copy" ? "warning" : "success",
-          text:
-            result.mode === "copy"
-              ? t("log.restoreCopied", { chars: result.restoredChars })
-              : result.backupId
-                ? t("log.restoreDoneWithBackup", { chars: result.restoredChars, backupId: result.backupId.slice(0, 8) })
-                : t("log.restoreDoneNoBackup", { chars: result.restoredChars, reason: result.backupError ?? "未启用" }),
-        });
-        /*
-         * 只有真的替换了当前正文才需要重建索引。
-         * 恢复成副本时当前文档没变，重建索引纯属浪费，还会让版本号无谓地跳一次。
-         */
-        if (result.mode === "replace") onAfterRestore?.();
-      } catch (error) {
-        setNotice({ kind: "error", text: t("log.restoreFailed", { message: (error as Error).message }) });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [busy, currentDocumentId, onAfterRestore],
-  );
+  const { busy, notice, canUndo, canRedo, undo, redo, restore } = useOperationLogController({
+    undoAvailable,
+    ...controllerProps,
+  });
 
   if (entries.length === 0) return <div className={styles.empty}>{t("log.empty")}</div>;
   return (
@@ -309,30 +146,18 @@ export function OperationLog({
              * 只靠点击后的提示是不够的：用户看到按钮可点，就会以为"这条能在本文档撤销"。
              * 禁用它 + 一句 title，才能在点之前就传达"这里撤不了"。
              */
-            disabled={
-              !undoAvailable ||
-              !entry.undoAvailable ||
-              entry.undoSteps === 0 ||
-              busy ||
-              compareDocumentIdentity(entry.documentId ?? null, currentDocumentId) !== "same"
-            }
+            disabled={!canUndo(entry)}
             title={t("log.undoPlan")}
-            onClick={() => void run("undo", entry)}
+            onClick={() => void undo(entry)}
           >
             {t("log.undo")}
           </Button>
           <Button
             size="small"
             appearance="subtle"
-            disabled={
-              !undoAvailable ||
-              !entry.undoAvailable ||
-              entry.undoSteps === 0 ||
-              busy ||
-              compareDocumentIdentity(entry.documentId ?? null, currentDocumentId) !== "same"
-            }
+            disabled={!canRedo(entry)}
             title={t("log.redoPlan")}
-            onClick={() => void run("redo", entry)}
+            onClick={() => void redo(entry)}
           >
             {t("log.redo")}
           </Button>

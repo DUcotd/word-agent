@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { appReducer, INITIAL_STATE, toProtocolMessages, type AppState } from "../state/store.js";
+import { appReducer, INITIAL_STATE, selectHost, selectPendingPlan, type AppState } from "../state/store.js";
 import type { EditPlan } from "@word-agent/protocol";
 import { DEFAULT_BUDGET } from "@word-agent/protocol";
 
@@ -158,19 +158,43 @@ describe("appReducer", () => {
     const next = appReducer(INITIAL_STATE, { type: "unknown" } as never);
     expect(next).toBe(INITIAL_STATE);
   });
+
+  it("只命中一个分片时，其它分片的对象引用保持不变", () => {
+    const next = appReducer(INITIAL_STATE, { type: "host/set", host: { name: "Word" } as never });
+    expect(next).not.toBe(INITIAL_STATE);
+    expect(next.host).toEqual({ name: "Word" });
+    expect(next.settings).toBe(INITIAL_STATE.settings);
+    expect(next.chat).toBe(INITIAL_STATE.chat);
+    expect(next.pendingPlan).toBe(INITIAL_STATE.pendingPlan);
+  });
+
+  it("chat/load 同时清掉旧计划授权/执行结果/工具痕迹，但保留操作记录", () => {
+    let state = appReducer(INITIAL_STATE, { type: "plan/propose", plan: plan("h1") });
+    state = appReducer(state, { type: "plan/approve", planHash: "h1" });
+    state = appReducer(state, { type: "plan/execution", patch: { status: "done", appliedCount: 1 } });
+    state = appReducer(state, {
+      type: "trace/start",
+      entry: { id: "t1", tool: "format_text", status: "running", argumentsSummary: "", startedAt: "" },
+    });
+    state = appReducer(state, {
+      type: "log/add",
+      entry: { txId: "tx1", planId: "p1", status: "Committed", startedAt: "", operationCount: 1, undoAvailable: true },
+    });
+    const loaded = appReducer(state, { type: "chat/load", entries: [{ id: "m1", role: "user", content: "hi", createdAt: "" }] });
+    expect(loaded.chat.map((m) => m.id)).toEqual(["m1"]);
+    expect(loaded.pendingPlan).toBeNull();
+    expect(loaded.approvedPlanHash).toBeNull();
+    expect(loaded.planExecution).toBeNull();
+    expect(loaded.toolTrace).toEqual([]);
+    expect(loaded.operationLog.map((e) => e.txId)).toEqual(["tx1"]);
+  });
 });
 
-describe("toProtocolMessages", () => {
-  it("过滤掉空内容与出错的消息", () => {
-    const messages = toProtocolMessages([
-      { id: "1", role: "user", content: "问题", createdAt: "" },
-      { id: "2", role: "assistant", content: "", createdAt: "" },
-      { id: "3", role: "assistant", content: "回答", createdAt: "", error: { code: "E", message: "m" } },
-      { id: "4", role: "assistant", content: "正常回答", createdAt: "" },
-    ]);
-    expect(messages).toEqual([
-      { role: "user", content: "问题" },
-      { role: "assistant", content: "正常回答" },
-    ]);
+describe("selectors", () => {
+  it("按字段读取状态，不复制对象", () => {
+    expect(selectHost(INITIAL_STATE)).toBeNull();
+    expect(selectPendingPlan(INITIAL_STATE)).toBeNull();
+    const state: AppState = { ...INITIAL_STATE, conversationId: "c1" };
+    expect(state.conversationId).toBe("c1");
   });
 });

@@ -47,9 +47,12 @@ describe("validateSettings", () => {
     if (!result.ok) expect(result.errors.join()).toContain("model");
   });
 
-  it("未知运行模式回退到默认值", () => {
-    const result = validateSettings({ ...DEFAULT_SETTINGS, runModeDefault: "hacker" });
-    expect(result.ok && result.value.runModeDefault).toBe(DEFAULT_SETTINGS.runModeDefault);
+  it("旧版本的三模式开关被忽略（不是设置项，也不写回）", () => {
+    for (const legacyMode of ["hacker", "agent", "ask"]) {
+      const result = validateSettings({ ...DEFAULT_SETTINGS, runModeDefault: legacyMode });
+      expect(result.ok).toBe(true);
+      expect(result.ok && "runModeDefault" in result.value).toBe(false);
+    }
   });
 
   it("locale 只接受 zh-CN / en-US", () => {

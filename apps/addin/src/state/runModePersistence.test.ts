@@ -21,8 +21,9 @@ describe("One Word conversation", () => {
     (prompt) => expect(identifyChatTask(prompt).kind).toBe("conversation"),
   );
 
-  it("still reads saved model preferences from the older three-mode settings", () => {
+  it("still reads saved model preferences from settings that carried the removed three-mode switch", () => {
     const settings = validateSettings({ runModeDefault: "agent", providerId: "my-model", model: "model-a", locale: "en-US" });
     expect(settings).toMatchObject({ ok: true, value: { providerId: "my-model", model: "model-a", locale: "en-US" } });
+    expect(settings.ok && "runModeDefault" in settings.value).toBe(false);
   });
 });

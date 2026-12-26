@@ -35,6 +35,15 @@ const TARGETS = [
   // 诊断页是用户"出问题时才会打开"的页面。英文用户在这页看到全中文，
   // 等于在最需要帮助的时刻失去了帮助。
   "diagnostics/DiagnosticsPanel.tsx",
+  // M3：编排与文案迁入控制器后，控制器同样属于用户可见界面链路。
+  // 新增文案仍必须走 t()；中文模型上下文只在 chatController 的例外清单中保留。
+  "controllers/chatController.ts",
+  "controllers/planController.ts",
+  "controllers/operationLogController.ts",
+  "controllers/settingsController.ts",
+  "controllers/diagnosticsController.ts",
+  "controllers/appController.ts",
+  "controllers/conversationController.ts",
 ];
 
 /**
@@ -43,19 +52,9 @@ const TARGETS = [
  */
 const ALLOWED: Array<{ file: string; contains: string; why: string }> = [
   {
-    file: "ui/ChatPanel.tsx",
+    file: "controllers/chatController.ts",
     contains: "段落数：",
-    why: "拼接的是发给模型的文档上下文，不是界面文字",
-  },
-  {
-    file: "ui/ChatPanel.tsx",
-    contains: "章节结构：",
-    why: "同上，模型上下文",
-  },
-  {
-    file: "ui/SettingsPanel.tsx",
-    contains: "中文（简体）",
-    why: "语言选项应当用它自己的语言书写",
+    why: "拼接的是发给模型的文档上下文（同行还包含文档版本），不是界面文字",
   },
 ];
 

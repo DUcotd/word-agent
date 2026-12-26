@@ -152,6 +152,28 @@ describe("在侧栏里注册模型服务", () => {
     expect(result.capability).toBeNull();
   });
 
+  it("不替网关决定 isLocal：未声明或 false 时不发送，仅显式 true 才发送", async () => {
+    const provider = () => json({ provider: { id: "local-svc", model: "m", hasSecret: true } });
+    const capability = () =>
+      json({ capability: { streaming: true, functionCalling: true, parallelToolCalls: false, source: "probed" } });
+    // 每次 saveProvider 先 POST 注册，再 GET 探测能力。
+    const calls = stubFetch([provider, capability, provider, capability, provider, capability]);
+    const base = { id: "local-svc", label: "Local", baseUrl: "http://127.0.0.1:11434/v1", model: "m" };
+    const client = makeClient();
+
+    await client.saveProvider(base);
+    await client.saveProvider({ ...base, isLocal: false });
+    await client.saveProvider({ ...base, isLocal: true });
+
+    const bodyAt = (index: number): Record<string, unknown> =>
+      JSON.parse(String(calls[index]!.init.body)) as Record<string, unknown>;
+    // 不传 / 传 false 都不能替网关宣告 isLocal；否则 127.0.0.1 的本地模型会被当成远程要求外发确认。
+    expect(bodyAt(0)).not.toHaveProperty("isLocal");
+    expect(bodyAt(2)).not.toHaveProperty("isLocal");
+    // 只有用户明确声明 true（局域网自建服务逃生口）时才随请求发出。
+    expect(bodyAt(4).isLocal).toBe(true);
+  });
+
   it("网络不通时返回可读原因而不是抛错", async () => {
     stubFetch([
       () => {

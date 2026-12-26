@@ -15,6 +15,10 @@ import { fileURLToPath } from "node:url";
  *
  * 隐私上还有一条：删会话 / 清除全部时必须连操作记录一起删。
  * 留着等于用户以为删干净了，实际文档改动痕迹还在。
+ *
+ * M3：写入调用点迁到 planController、读回调用点迁到 conversationController；
+ * 这两处接线已分别由 EditPlanCard.test.tsx 与 conversationController.test.ts 的
+ * 行为断言覆盖。这里保留 IndexedDB schema、删除级联与一键擦除的源码守卫。
  */
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -26,8 +30,6 @@ function read(rel: string): string {
 
 describe("操作记录持久化", () => {
   const store = read("state/sessionStore.ts");
-  const card = read("ui/EditPlanCard.tsx");
-  const list = read("ui/ConversationList.tsx");
 
   it("数据库里有 operations 这个 store", () => {
     /*
@@ -37,17 +39,6 @@ describe("操作记录持久化", () => {
      */
     expect(store).toContain('const OPERATIONS = "operations"');
     expect(store).toContain("db.createObjectStore(OPERATIONS");
-  });
-
-  it("执行计划后写入了操作记录", () => {
-    const lines = card.split("\n").filter((line) => !/^\s*import\b/.test(line));
-    expect(lines.some((line) => /appendOperation\s*\(/.test(line))).toBe(true);
-  });
-
-  it("打开历史会话时读回了操作记录", () => {
-    const lines = list.split("\n").filter((line) => !/^\s*import\b/.test(line));
-    expect(lines.some((line) => /loadOperations\s*\(/.test(line))).toBe(true);
-    expect(list).toContain("log/load");
   });
 
   it("删除会话时连操作记录一起删", () => {

@@ -16,16 +16,18 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import { t } from "../i18n/index.js";
-import type { OperationLogEntry } from "../state/store.js";
-import { useAppStore } from "../state/store.js";
 import {
-  deleteSession,
-  listSessions,
-  loadMessages,
-  loadOperations,
-  purgeAllSessions,
-  renameSession,
-} from "../state/sessionStore.js";
+  conversationController,
+  type ConversationController,
+  type ConversationNotice,
+  type ConversationOutcome,
+} from "../controllers/conversationController.js";
+import {
+  selectConversationId,
+  selectConversationList,
+  useAppDispatch,
+  useAppSelector,
+} from "../state/store.js";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", gap: "8px" },
@@ -45,6 +47,13 @@ const useStyles = makeStyles({
   danger: { color: tokens.colorPaletteRedForeground1, fontSize: "11px" },
 });
 
+export interface ConversationListProps {
+  /**
+   * 历史会话控制器；仅测试注入假实现。生产使用共享单例（sessionStore/IndexedDB）。
+   */
+  controller?: ConversationController;
+}
+
 /**
  * 历史会话面板。
  *
@@ -54,145 +63,66 @@ const useStyles = makeStyles({
  *
  * 隐私：这里只处理对话文本与标题，绝不碰 API Key / Token / 文档正文快照。
  * "清除全部历史"是计划 9.2 要求的用户权利，放在显眼位置而不是藏进设置深处。
+ *
+ * M3 起组件只负责显示与触发：所有 IndexedDB 读写与 store 联动都在
+ * conversationController 里，组件不再直接 import sessionStore。
  */
-export function ConversationList(): React.ReactElement {
+export function ConversationList({ controller = conversationController }: ConversationListProps = {}): React.ReactElement {
   const styles = useStyles();
-  const { state, dispatch } = useAppStore();
+  const dispatch = useAppDispatch();
+  const conversationList = useAppSelector(selectConversationList);
+  const conversationId = useAppSelector(selectConversationId);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [confirmPurge, setConfirmPurge] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "success" | "error"; text: string } | null>(null);
+  const [notice, setNotice] = useState<ConversationNotice | null>(null);
+
+  /** 应用控制器返回的提示：undefined 保持原样、null 清除、对象则显示。 */
+  const applyNotice = useCallback((outcome: ConversationOutcome) => {
+    if (outcome.notice !== undefined) setNotice(outcome.notice);
+  }, []);
 
   // 进入面板时自动加载一次：用户不该为了看到历史而先点"刷新"。
   useEffect(() => {
-    void (async () => {
-      try {
-        const list = await listSessions();
-        dispatch({
-          type: "conversation/list",
-          list: list.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt, messageCount: s.messageCount })),
-        });
-      } catch {
-        // 读取失败时列表保持为空，不阻断其他面板。
-      }
-    })();
-  }, [dispatch]);
+    void controller.loadInitial(dispatch);
+  }, [controller, dispatch]);
 
   const refreshList = useCallback(async () => {
-    try {
-      const list = await listSessions();
-      dispatch({
-        type: "conversation/list",
-        list: list.map((s) => ({ id: s.id, title: s.title, updatedAt: s.updatedAt, messageCount: s.messageCount })),
-      });
-    } catch (error) {
-      setNotice({ kind: "error", text: t("history.loadFailed", { message: (error as Error).message }) });
-    }
-  }, [dispatch]);
+    applyNotice(await controller.refreshList(dispatch));
+  }, [applyNotice, controller, dispatch]);
 
-  /** 打开一份历史会话：载入消息并切换当前会话 ID。 */
   const open = useCallback(
     async (id: string) => {
-      try {
-        const messages = await loadMessages(id);
-        dispatch({
-          type: "chat/load",
-          entries: messages.map((m, index) => ({
-            id: `${id}_${m.seq}_${index}`,
-            role: m.role,
-            content: m.content,
-            createdAt: m.createdAt,
-            ...(m.errorCode ? { error: { code: m.errorCode, message: m.errorMessage ?? "" } } : {}),
-          })),
-        });
-        /*
-         * 一并读回这份会话的操作记录。
-         *
-         * 用户点开一条历史会话，想看的不只是"当时聊了什么"，
-         * 还有"当时改了文档的哪些地方、改对了没有"——
-         * 而那部分在操作记录里，之前只存在于内存，关掉侧栏就没了。
-         */
-        try {
-          const operations = await loadOperations(id);
-          dispatch({
-            type: "log/load",
-            entries: operations.map((op) => ({
-              txId: op.txId,
-              planId: op.planId,
-              status: op.status as OperationLogEntry["status"],
-              startedAt: op.startedAt,
-              ...(op.finishedAt ? { finishedAt: op.finishedAt } : {}),
-              operationCount: op.operationCount,
-              ...(op.undoSteps !== undefined ? { undoSteps: op.undoSteps } : {}),
-              undoAvailable: op.operationCount > 0,
-              ...(op.snapshotId ? { snapshotId: op.snapshotId } : {}),
-              ...(op.snapshotDocumentId ? { snapshotDocumentId: op.snapshotDocumentId } : {}),
-              ...(op.documentId ? { documentId: op.documentId } : {}),
-              ...(op.documentVersion ? { documentVersion: op.documentVersion } : {}),
-              ...(op.warnings ? { warnings: op.warnings } : {}),
-              ...(op.partialWrite ? { partialWrite: true } : {}),
-              ...(op.writeUncertain ? { writeUncertain: true } : {}),
-              ...(op.changedTargets && op.changedTargets.length > 0 ? { changedTargets: op.changedTargets } : {}),
-              ...(op.verificationPassed === false
-                ? { verification: { passed: false, level: "content" as const, checks: [], warnings: [], rollbackRecommended: false } }
-                : {}),
-            })),
-          });
-        } catch {
-          // 记录读失败不阻断会话打开：聊天内容才是用户此刻要看的。
-        }
-        dispatch({ type: "conversation/set", conversationId: id });
-        setNotice(null);
-      } catch (error) {
-        setNotice({ kind: "error", text: t("history.openFailed", { message: (error as Error).message }) });
-      }
+      applyNotice(await controller.open(dispatch, id));
     },
-    [dispatch],
+    [applyNotice, controller, dispatch],
   );
 
   const commitRename = useCallback(
     async (id: string) => {
-      try {
-        await renameSession(id, renameDraft);
+      const outcome = await controller.rename(dispatch, id, renameDraft);
+      // 重命名已生效（即使随后刷新列表失败）时关闭输入框，避免用户重复提交。
+      if (outcome.ok) {
         setRenaming(null);
         setRenameDraft("");
-        await refreshList();
-      } catch (error) {
-        setNotice({ kind: "error", text: t("history.renameFailed", { message: (error as Error).message }) });
       }
+      applyNotice(outcome);
     },
-    [refreshList, renameDraft],
+    [applyNotice, controller, dispatch, renameDraft],
   );
 
   const remove = useCallback(
     async (id: string) => {
-      try {
-        await deleteSession(id);
-        // 删掉的正是当前会话时，清空聊天区——否则用户还在看一份已经不存在的记录。
-        if (state.conversationId === id) {
-          dispatch({ type: "chat/reset" });
-          dispatch({ type: "conversation/set", conversationId: null });
-        }
-        await refreshList();
-      } catch (error) {
-        setNotice({ kind: "error", text: t("history.deleteFailed", { message: (error as Error).message }) });
-      }
+      applyNotice(await controller.remove(dispatch, id, conversationId));
     },
-    [dispatch, refreshList, state.conversationId],
+    [applyNotice, controller, conversationId, dispatch],
   );
 
   const purge = useCallback(async () => {
-    try {
-      await purgeAllSessions();
-      dispatch({ type: "chat/reset" });
-      dispatch({ type: "conversation/set", conversationId: null });
-      dispatch({ type: "conversation/list", list: [] });
-      setConfirmPurge(false);
-      setNotice({ kind: "success", text: t("history.purged") });
-    } catch (error) {
-      setNotice({ kind: "error", text: t("history.purgeFailed", { message: (error as Error).message }) });
-    }
-  }, [dispatch]);
+    const outcome = await controller.purge(dispatch);
+    if (outcome.ok) setConfirmPurge(false);
+    applyNotice(outcome);
+  }, [applyNotice, controller, dispatch]);
 
   return (
     <div className={styles.root}>
@@ -204,8 +134,7 @@ export function ConversationList(): React.ReactElement {
           size="small"
           appearance="subtle"
           onClick={() => {
-            dispatch({ type: "chat/reset" });
-            dispatch({ type: "conversation/set", conversationId: null });
+            controller.startNew(dispatch);
             setNotice(null);
           }}
         >
@@ -214,7 +143,7 @@ export function ConversationList(): React.ReactElement {
         <Button
           size="small"
           appearance="subtle"
-          disabled={state.conversationList.length === 0}
+          disabled={conversationList.length === 0}
           onClick={() => setConfirmPurge(true)}
         >
           {t("history.purge")}
@@ -227,10 +156,10 @@ export function ConversationList(): React.ReactElement {
         </MessageBar>
       )}
 
-      {state.conversationList.length === 0 ? (
+      {conversationList.length === 0 ? (
         <div className={styles.empty}>{t("history.empty")}</div>
       ) : (
-        state.conversationList.map((item) => (
+        conversationList.map((item) => (
           <Card key={item.id} appearance="outline" size="small">
             <div className={styles.row}>
               {renaming === item.id ? (

@@ -25,11 +25,13 @@ function read(rel: string): string {
 describe("操作记录的字段必须真的被用起来", () => {
   const store = read("state/store.tsx");
   const log = read("ui/OperationLog.tsx");
-  const card = read("ui/EditPlanCard.tsx");
+  // M3：操作记录的构造与汇总从 EditPlanCard 迁到 planController。
+  const planController = read("controllers/planController.ts");
 
   it("verification 有赋值点（不是只有声明）", () => {
-    // 赋值发生在 EditPlanCard 构造 log/add 条目时。
-    expect(card).toMatch(/verification:\s*aggregateVerification/);
+    // 赋值发生在 planController 汇总逐条校验、构造操作记录条目时。
+    expect(planController).toMatch(/const verification = aggregateVerification\(result\.results\)/);
+    expect(planController).toMatch(/verification:\s*outcome\.verification/);
   });
 
   it("verification 有读取点（操作记录里能看到）", () => {
@@ -38,14 +40,15 @@ describe("操作记录的字段必须真的被用起来", () => {
 
   it("warnings 也有赋值点与读取点", () => {
     expect(store).toMatch(/warnings\?: string\[\]/);
-    expect(card).toMatch(/warnings:\s*result\.results\.flatMap/);
+    expect(planController).toMatch(/warnings:\s*hasWarnings\s*\?\s*result\.results\.flatMap/);
+    expect(planController).toMatch(/outcome\.warnings\.length > 0 \? \{ warnings: outcome\.warnings \}/);
     expect(log).toMatch(/entry\.warnings/);
   });
 
   it("汇总函数用的是协议里的 VerificationResult（不是自造的简化类型）", () => {
     // 自造类型会漏掉 level/warnings/rollbackRecommended，
     // 后续消费者拿到的就不是完整的校验结论。
-    expect(card).toMatch(/aggregateVerification[\s\S]{0,400}VerificationResult/);
-    expect(card).not.toMatch(/level:\s*"strict"\s*\|\s*"lenient"/);
+    expect(planController).toMatch(/aggregateVerification[\s\S]{0,400}VerificationResult/);
+    expect(planController).not.toMatch(/level:\s*"strict"\s*\|\s*"lenient"/);
   });
 });

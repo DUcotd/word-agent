@@ -41,6 +41,24 @@ const EXEMPT: Array<{ field: string; why: string }> = [
   },
 ];
 
+/**
+ * M3：ToolTrace 不再直接读取 `result.ok`，而是渲染 store reducer 推导出的
+ * `entry.status`（trace/finish 里由 `action.result.ok` 决定 ok/error）。
+ * 用户仍然看得到成功/失败徽章；这条间接出口必须完整保留：
+ * reducer 读 ok → UI 按 status 取颜色与文案，且 ok 有对应的 success/成功标签。
+ */
+function okRenderedThroughStatus(): boolean {
+  const slice = read("state/slices/plan.ts");
+  const trace = read("ui/ToolTrace.tsx");
+  return (
+    /status:\s*action\.status\s*\?\?\s*\(action\.result\.ok\s*\?\s*"ok"\s*:\s*"error"\)/.test(slice) &&
+    /color=\{STATUS_COLOR\[entry\.status\]\}/.test(trace) &&
+    /\{t\(STATUS_LABEL\[entry\.status\]\)\}/.test(trace) &&
+    /\bok:\s*"success"/.test(trace) &&
+    /\bok:\s*"trace\.ok"/.test(trace)
+  );
+}
+
 describe("ToolResult 的字段都要在界面上有出口", () => {
   const surfaces = ["ui/ToolTrace.tsx", "ui/ChatPanel.tsx"].map(read).join("\n");
 
@@ -107,6 +125,8 @@ describe("ToolResult 的字段都要在界面上有出口", () => {
 
     const missing = RESULT_FIELDS.filter((field) => {
       if (exempt.has(field)) return false;
+      // ok 的界面出口在 M3 后改为经由 entry.status；只有整条链都成立才算有出口。
+      if (field === "ok" && okRenderedThroughStatus()) return false;
       const pattern = new RegExp(`result\\??\\.${field}\\b`);
       return !codeLines.some((line, index) => {
         if (!pattern.test(line)) return false;
@@ -118,6 +138,10 @@ describe("ToolResult 的字段都要在界面上有出口", () => {
       });
     });
     expect(missing).toEqual([]);
+  });
+
+  it("ok 经由 store 推导的 entry.status 显示成功/失败徽章", () => {
+    expect(okRenderedThroughStatus()).toBe(true);
   });
 
   it("warnings 有专门的渲染分支（不是只出现字段名）", () => {
