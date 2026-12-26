@@ -34,6 +34,8 @@ it("reports one Office connection failure and still checks auxiliary services", 
   const verdict = deriveVerdict(result);
   expect(verdict.goNoGo).toBe("no-go");
   expect(verdict.blockers).toEqual([issue.message]);
-  expect(verdict.pendingVerification).toHaveLength(1);
-  expect(verdict.pendingVerification[0]).toContain("COM Bridge");
+  // 除了 COM Bridge，文档指纹跨端对拍在 Office 连接失败时也必须如实记为待验证（不能静默跳过）。
+  expect(verdict.pendingVerification).toHaveLength(2);
+  expect(verdict.pendingVerification.join("\n")).toContain("COM Bridge");
+  expect(verdict.pendingVerification.join("\n")).toContain("文档指纹跨端对拍");
 });

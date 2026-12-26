@@ -1,0 +1,128 @@
+{
+  "spec": "doc-fp-v1",
+  "description": "Canonical document fingerprint contract shared by @word-agent/protocol (TS), addin, intel and services/word-bridge (C#). Both runtimes must reproduce these vectors exactly.",
+  "normalizationVectors": [
+    {
+      "name": "spaces-tab-zero-width",
+      "input": "  第一章\u200b\t绪论  ",
+      "normalized": "第一章 绪论"
+    },
+    {
+      "name": "nfc-combining",
+      "input": "é",
+      "normalized": "é"
+    },
+    {
+      "name": "fullwidth-space-and-newlines",
+      "input": "A\u3000 B \n\t C",
+      "normalized": "A B C"
+    },
+    {
+      "name": "word-paragraph-and-cell-marks",
+      "input": "hello\r\nworld\u0007",
+      "normalized": "hello world"
+    },
+    {
+      "name": "all-zero-width-and-bom",
+      "input": "\u200b\u200c\u200d\u200e\u200f\u2060\ufeff",
+      "normalized": ""
+    },
+    {
+      "name": "nbsp-line-separator",
+      "input": "a\u00a0b\u2028c",
+      "normalized": "a b c"
+    }
+  ],
+  "textHashVectors": [
+    {
+      "name": "empty",
+      "input": "",
+      "expected": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "name": "abc",
+      "input": "abc",
+      "expected": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "name": "abc-padded",
+      "input": "  \u200babc\t",
+      "expected": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    },
+    {
+      "name": "nfc-combining",
+      "input": "é",
+      "expected": "4a99557e4033c3539de2eb65472017cad5f9557f7a0625a09f1c3f6e2ba69c4c"
+    },
+    {
+      "name": "cjk",
+      "input": "中文段落",
+      "expected": "51e2034db6a67fbb5eed5cfde30a0489eddb7847b45be9a67de7c58b3edbd4dc"
+    }
+  ],
+  "fingerprintVectors": [
+    {
+      "name": "empty-document",
+      "paragraphCount": 0,
+      "firstText": "",
+      "lastText": "",
+      "expected": "doc-fp-v1:035a1d6550f7017ff7d05c9f2b96fd894a286d518406813de07cde465908606b"
+    },
+    {
+      "name": "single-paragraph",
+      "paragraphCount": 1,
+      "firstText": "第一章 绪论",
+      "lastText": "第一章 绪论",
+      "expected": "doc-fp-v1:a277fb49931c7b58bbc59cdb41bfbd3afe1adebd9df169fa99e395a2f1860986"
+    },
+    {
+      "name": "two-paragraphs",
+      "paragraphCount": 2,
+      "firstText": "第一章 绪论",
+      "lastText": "本章 小结。",
+      "expected": "doc-fp-v1:d79d3c2b78ed976c77fd012ecd5ce256b96f94d07ef5a43b025cc7c1d08cd9c6"
+    },
+    {
+      "name": "two-paragraphs-whitespace-variants",
+      "paragraphCount": 2,
+      "firstText": "  第一章\u200b\t绪论  ",
+      "lastText": "本章\u3000小结。\r\n",
+      "expected": "doc-fp-v1:d79d3c2b78ed976c77fd012ecd5ce256b96f94d07ef5a43b025cc7c1d08cd9c6"
+    },
+    {
+      "name": "nfc-combining",
+      "paragraphCount": 1,
+      "firstText": "é",
+      "lastText": "é",
+      "expected": "doc-fp-v1:29ea98c60d9e02eed1bb0cb719ef5fc5e58247599d5a3b76b3af1b331547aafd"
+    },
+    {
+      "name": "nfc-composed",
+      "paragraphCount": 1,
+      "firstText": "é",
+      "lastText": "é",
+      "expected": "doc-fp-v1:29ea98c60d9e02eed1bb0cb719ef5fc5e58247599d5a3b76b3af1b331547aafd"
+    },
+    {
+      "name": "emoji-and-cjk",
+      "paragraphCount": 2,
+      "firstText": "第 1 章 🚀 引言",
+      "lastText": "参考文献 [1]",
+      "expected": "doc-fp-v1:b3c1ef1319223d94df18666c3e141d909ed46e88a6803b9efeef0e5c40721e85"
+    },
+    {
+      "name": "whitespace-only-paragraph",
+      "paragraphCount": 1,
+      "firstText": " \t\u3000 ",
+      "lastText": "\u200b",
+      "expected": "doc-fp-v1:d63c5cdc3841a2407a6d80ae8bda5cbc41ef75c5728483eb55ead5d67efb192f"
+    },
+    {
+      "name": "word-marks",
+      "paragraphCount": 2,
+      "firstText": "第一节\u0007",
+      "lastText": "第二节\r\n",
+      "expected": "doc-fp-v1:77f1f1b340bc4fc427dd25e350ac0b259c4c27e3e10cba4193c49a4972f03d13"
+    }
+  ]
+}

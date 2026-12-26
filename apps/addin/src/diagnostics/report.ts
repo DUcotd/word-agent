@@ -78,6 +78,12 @@ export interface ComBridgeProbeResult {
   wordBuild: string | null;
   staThread: boolean;
   documentCount: number;
+  /**
+   * Bridge 列出的文档会话及其指纹（doc-fp-v1）。
+   * 诊断页用它与任务窗格当前会话的 expectedCurrentVersion 做跨端对拍：
+   * 两边算法不一致时，这里必须如实报不一致，而不是让写入阶段才 409。
+   */
+  documentFingerprints?: Array<{ documentId: string; fingerprint: string }>;
   bindingTrials: Array<{ method: "path" | "fingerprint" | "user-confirmed"; attempted: number; correct: number; wrong: number }>;
   latencyMs: { startup: number | null; firstCall: number | null; steadyCall: number | null };
   error?: string;

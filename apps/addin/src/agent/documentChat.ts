@@ -1,7 +1,6 @@
-import { stableStringify, type DocumentNode, type DocumentSnapshot, type EditPlan, type OfficeDocumentSession, type ToolCall } from "@word-agent/protocol";
+import { hashText, stableStringify, type DocumentNode, type DocumentSnapshot, type EditPlan, type OfficeDocumentSession, type ToolCall } from "@word-agent/protocol";
 import type { NodeLookup } from "@word-agent/tools";
 import { t } from "../i18n/index.js";
-import { hashText } from "../office/hash.js";
 import { scanCitations } from "../office/pages.js";
 import type { SelectionTarget } from "../office/selectionTarget.js";
 import type { DocumentSessionTracker } from "../office/session.js";

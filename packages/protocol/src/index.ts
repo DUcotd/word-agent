@@ -7,3 +7,4 @@ export * from "./verification.js";
 export * from "./policy.js";
 export * from "./events.js";
 export * from "./schemas.js";
+export * from "./fingerprint.js";

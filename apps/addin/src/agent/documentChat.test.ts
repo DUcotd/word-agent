@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DocumentIndex } from "@word-agent/intel";
-import type { DocumentNode, DocumentSnapshot, OfficeDocumentSession } from "@word-agent/protocol";
+import { hashText, type DocumentNode, type DocumentSnapshot, type OfficeDocumentSession } from "@word-agent/protocol";
 import { documentSources, prepareChatPlan, validateChatPlan, type DocumentTurn } from "./documentChat.js";
-import { hashText } from "../office/hash.js";
 
 function makeDocument(options: { body?: string; bold?: boolean; readOnly?: boolean; live?: boolean; total?: number } = {}): DocumentTurn {
   const session: OfficeDocumentSession = {

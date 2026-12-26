@@ -1,17 +1,20 @@
 /**
- * OfficeDocumentSession 维护：三版本模型 + 轻量文档指纹。
+ * OfficeDocumentSession 维护：三版本模型 + 规范文档指纹（doc-fp-v1）。
  *
  * 为什么是三版本（见 development-plan 4.7.4 / 5.4）：
  * 当前事务自己的修改会改变文档，如果只用一个"版本"，AI 的合法写入会让后续步骤
  * 误判为外部变更并中止整个计划。因此 baseVersion（任务开始时）、
  * expectedCurrentVersion（本事务预期）、observedVersion（每次读回）必须分开维护，
  * 只有**无法归因于当前事务**的变化才触发暂停。
+ *
+ * 文档指纹不再由本模块自行拼装：统一调用 @word-agent/protocol 的 documentFingerprint
+ * （契约 docs/engineering/FINGERPRINT-CONTRACT.md）。输出为 `doc-fp-v1:<64hex>`，
+ * 与 COM 桥逐字符一致，才能通过写前 expectedFingerprint 核对。
  */
 
-import type { OfficeDocumentSession } from "@word-agent/protocol";
+import { documentFingerprint, type OfficeDocumentSession } from "@word-agent/protocol";
 import { readDocumentFacts, runInWord } from "./host.js";
 import type { DocumentFacts } from "./host.js";
-import { hashText, sha256Hex } from "./hash.js";
 
 /** 会话短 ID：任务窗格内唯一即可，不追求全局唯一。 */
 function shortId(prefix: string): string {
@@ -20,33 +23,17 @@ function shortId(prefix: string): string {
 }
 
 /**
- * 文档指纹的计算输入。
- * 刻意只用"结构 + 首末段 + 样式集合"：全量读正文在 100 页文档上要几百毫秒，
- * 而指纹只需要能区分"文档是否换了/被大改"，不需要精确到每个字符。
+ * 占位会话的版本标记：表示尚未从 Word 读到可计算指纹的状态，不是合法指纹。
+ * 采集失败由 Bridge / 诊断侧返回 doc-fp-v1:unavailable；占位会话用 doc-fp-v1:pending。
  */
-export interface DocumentFingerprintInput {
-  paragraphCount: number;
-  firstTextHash: string;
-  lastTextHash: string;
-  styleIds: string[];
-}
-
-/**
- * 文档级指纹：对 (段落数, 首段哈希, 末段哈希, 样式集合哈希) 组合哈希。
- * 与 @word-agent/intel 的 documentFingerprint 语义一致，用于与 COM 侧指纹对齐。
- */
-export function documentFingerprint(input: DocumentFingerprintInput): string {
-  const styleHash = sha256Hex([...input.styleIds].sort().join("\u0000"));
-  return `sha256:${sha256Hex(
-    [String(input.paragraphCount), input.firstTextHash, input.lastTextHash, styleHash].join("\u0001"),
-  )}`;
-}
+const PENDING_FINGERPRINT = "doc-fp-v1:pending";
 
 /** 单次 sync 读取到的文档状态。 */
 export interface DocumentState {
   paragraphCount: number;
   firstText: string;
   lastText: string;
+  /** v1 指纹不读取样式集合；字段仅为兼容既有状态形状保留，readDocumentState 恒返回空数组。 */
   styleIds: string[];
   fullName: string | null;
   readOnly: boolean;
@@ -65,9 +52,9 @@ export interface DocumentState {
  * 会话建立只依赖最老最稳的那一层 API。
  *
  * styleIds 一直是空数组：原先只 load 了 "items"，从未 load 每项的 nameLocal，
- * 读到的永远是 undefined。既然它从未真正参与过指纹，就不要为了它去
- * 遍历一次样式集合（中文 Word 的样式集合可达数千项，是最容易出问题的一步）。
- * 若将来真要按样式区分指纹，必须显式 load("nameLocal") 再取值。
+ * 读到的永远是 undefined。doc-fp-v1 契约明确不包含样式集合（样式名读取既慢又易与
+ * COM NameLocal 不一致），因此不要为了它去遍历一次样式集合（中文 Word 的样式集合
+ * 可达数千项，是最容易出问题的一步）。字段保留只为兼容既有状态形状。
  */
 export async function readDocumentState(facts?: DocumentFacts): Promise<DocumentState> {
   const local = facts ?? readDocumentFacts();
@@ -118,11 +105,11 @@ export class DocumentSessionTracker {
    */
   static async create(facts?: DocumentFacts): Promise<DocumentSessionTracker> {
     const state = await readDocumentState(facts);
+    // 规范 doc-fp-v1：只传段落数与前/末段原文，不再传哈希与 styleIds。
     const fingerprint = documentFingerprint({
       paragraphCount: state.paragraphCount,
-      firstTextHash: hashText(state.firstText),
-      lastTextHash: hashText(state.lastText),
-      styleIds: state.styleIds,
+      firstText: state.firstText,
+      lastText: state.lastText,
     });
     const now = new Date().toISOString();
     return new DocumentSessionTracker({
@@ -146,11 +133,11 @@ export class DocumentSessionTracker {
   async refresh(): Promise<{ session: OfficeDocumentSession; changed: boolean; previousVersion: string }> {
     const previousVersion = this.session.observedVersion;
     const state = await readDocumentState();
+    // 规范 doc-fp-v1：只传段落数与前/末段原文，不再传哈希与 styleIds。
     const fingerprint = documentFingerprint({
       paragraphCount: state.paragraphCount,
-      firstTextHash: hashText(state.firstText),
-      lastTextHash: hashText(state.lastText),
-      styleIds: state.styleIds,
+      firstText: state.firstText,
+      lastText: state.lastText,
     });
     this.session = {
       ...this.session,
@@ -208,7 +195,7 @@ export function createPlaceholderSession(input: {
   documentHash?: string;
 }): OfficeDocumentSession {
   const now = new Date().toISOString();
-  const version = input.documentHash ?? "sha256:pending";
+  const version = input.documentHash ?? PENDING_FINGERPRINT;
   return {
     sessionId: shortId("s"),
     officeDocumentId: input.fullName ?? shortId("d"),

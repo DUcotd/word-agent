@@ -66,6 +66,56 @@ export interface DiagnosticsRunResult {
   warnings: string[];
 }
 
+/** 指纹跨端对拍的输入：任务窗格会话指纹 + Bridge 可达性与会话列表。 */
+export interface FingerprintCrossCheckInput {
+  sessionFingerprint: string;
+  bridgeReachable: boolean;
+  bridgeSessions: ReadonlyArray<{ documentId: string; fingerprint: string }>;
+}
+
+export interface FingerprintCrossCheckResult {
+  status: "available" | "unavailable" | "unverified";
+  detail: string;
+  errorCode?: string;
+}
+
+/**
+ * 文档指纹跨端对拍（doc-fp-v1）。纯函数，不触碰 Office/网络，便于单测。
+ *
+ * 判定顺序：会话指纹未就绪 → 未验证；Bridge 不可达/无会话 → 不可用；
+ * 任一 Bridge 会话指纹与任务窗格完全相等 → 一致；否则明确报不一致并列出双方取值。
+ * 绝不把"无法比较"当成"一致"。
+ */
+export function compareDocumentFingerprints(input: FingerprintCrossCheckInput): FingerprintCrossCheckResult {
+  const sessionFingerprint = (input.sessionFingerprint ?? "").trim();
+  if (!sessionFingerprint || sessionFingerprint.endsWith(":pending") || sessionFingerprint.endsWith(":unavailable")) {
+    return {
+      status: "unverified",
+      detail: `任务窗格会话指纹尚未就绪（${sessionFingerprint || "空"}），请先打开或刷新文档后再对拍`,
+    };
+  }
+  if (!input.bridgeReachable) {
+    return { status: "unavailable", errorCode: "ComBridgeUnavailable", detail: "COM Bridge 不可达，无法对拍文档指纹" };
+  }
+  if (input.bridgeSessions.length === 0) {
+    return {
+      status: "unavailable",
+      errorCode: "NoBridgeSessions",
+      detail: "COM Bridge 可达但没有发现 Word 文档会话，请确认 Word 已打开目标文档后重试",
+    };
+  }
+  const match = input.bridgeSessions.find((s) => s.fingerprint === sessionFingerprint);
+  if (match) {
+    return { status: "available", detail: `一致：${sessionFingerprint}（Bridge 会话 ${match.documentId}）` };
+  }
+  const bridgeValues = [...new Set(input.bridgeSessions.map((s) => s.fingerprint))].join(" / ");
+  return {
+    status: "unavailable",
+    errorCode: "FingerprintMismatch",
+    detail: `不一致：任务窗格=${sessionFingerprint}；COM=${bridgeValues}`,
+  };
+}
+
 /** 运行时探针 → 报告探针结构的映射。名称保持与能力 ID 一致，便于人工对照。 */
 export function toProbeResults(outcomes: RuntimeProbeOutcome[]): ProbeResult[] {
   return outcomes.map((outcome) => ({
@@ -225,11 +275,13 @@ export async function probeComBridge(client: BridgeClient | null): Promise<ComBr
   }
   let documentCount = 0;
   let steadyCallMs: number | null = null;
+  let documentFingerprints: Array<{ documentId: string; fingerprint: string }> = [];
   try {
     const steadyStarted = Date.now();
     const sessions = await client.listSessions();
     steadyCallMs = Date.now() - steadyStarted;
     documentCount = sessions.length;
+    documentFingerprints = sessions.map((s) => ({ documentId: s.documentId, fingerprint: s.fingerprint }));
   } catch {
     documentCount = 0;
   }
@@ -240,6 +292,7 @@ export async function probeComBridge(client: BridgeClient | null): Promise<ComBr
     wordBuild: health.health.wordBuild,
     staThread: health.health.staThread,
     documentCount,
+    documentFingerprints,
     // 绑定试验需要用户逐文档确认，Phase 0 不在诊断页自动跑；留空数组如实反映"未执行"。
     bindingTrials: [],
     latencyMs: { startup: null, firstCall: firstCallMs, steadyCall: steadyCallMs },
@@ -344,6 +397,28 @@ export async function runDiagnostics(options: DiagnosticsRunOptions): Promise<Di
             : "可达但健康检查失败"
           : "不可达（服务未启动或端口未开放）",
     ...(comOk ? {} : { errorCode: "ComBridgeUnavailable" }),
+    durationMs: 0,
+  });
+
+  /*
+   * 文档指纹跨端对拍（doc-fp-v1）。
+   *
+   * 这是写入前版本校验能否成立的前提：任务窗格用 Office.js 算指纹，Bridge 用 COM 算指纹，
+   * 两边必须逐字符相同。以前三套算法互不兼容，报告里却没有任何探针能提前发现，
+   * 直到用户点"执行"才收到 DocumentChanged。现在把对拍放进诊断页，不一致就是明确失败。
+   */
+  const fingerprintCheck = compareDocumentFingerprints({
+    sessionFingerprint: options.session.expectedCurrentVersion,
+    bridgeReachable: comBridge?.reachable === true,
+    bridgeSessions: comBridge?.documentFingerprints ?? [],
+  });
+  probes.push({
+    id: "doc.fingerprintCrossCheck",
+    name: "文档指纹跨端对拍",
+    method: "runtime-call",
+    status: fingerprintCheck.status,
+    detail: fingerprintCheck.detail,
+    ...(fingerprintCheck.errorCode ? { errorCode: fingerprintCheck.errorCode } : {}),
     durationMs: 0,
   });
 

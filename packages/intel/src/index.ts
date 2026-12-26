@@ -5,7 +5,7 @@
  * 不在此导出，避免下游依赖"恰好能用"的内部工具。
  */
 
-// 哈希与规范化
+// 哈希与规范化：规范实现位于 @word-agent/protocol（doc-fp-v1），此处重导出保持 intel 对外 API
 export { normalizeText, hashText, sha256Hex, documentFingerprint } from "./hashing.js";
 
 // 锚点解析

@@ -174,7 +174,7 @@ public sealed record FormatRequest : DocumentCommandRequest
     public bool DryRun { get; init; }
 
     /// <summary>
-    /// 预览时看到的文档指纹（"sha256:..."）。
+    /// 预览时看到的规范文档指纹（"doc-fp-v1:..."，见 docs/engineering/FINGERPRINT-CONTRACT.md）。
     ///
     /// 为什么需要它：预览（dryRun）与真正写入之间可能隔了几分钟，
     /// 期间用户完全可能自己改过文档——那时段落下标已经偏移，

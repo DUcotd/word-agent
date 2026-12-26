@@ -10,6 +10,9 @@ namespace WordBridge.Tests;
 /// </summary>
 public sealed class ContractTests
 {
+    // doc-fp-v1 指纹示例值（取自共享向量的空文档）；此处只验证 JSON 透传，算法由 DocumentFingerprintVectorTests 校验。
+    private const string SampleFingerprint = "doc-fp-v1:035a1d6550f7017ff7d05c9f2b96fd894a286d518406813de07cde465908606b";
+
     [Fact]
     public void BridgeHealthUsesCamelCaseFields()
     {
@@ -49,7 +52,7 @@ public sealed class ContractTests
             WindowHwnd = "0x00120A3C",
             WordInstanceId = "w_7f3c",
             ParagraphCount = 842,
-            Fingerprint = "sha256:abc",
+            Fingerprint = SampleFingerprint,
         };
 
         var json = JsonSerializer.Serialize(session, BridgeJsonContext.Default.BridgeSessionInfo);
@@ -180,7 +183,7 @@ public sealed class ContractTests
         var effective = request.EffectiveParagraphFormat;
         Assert.NotNull(effective);
         Assert.Equal(12, effective![0].ParagraphIndex);
-        Assert.True(effective[0].PageBreakBefore);
+        Assert.True(effective[0].PageBreakBefore == true);
     }
 
     [Fact]
@@ -224,11 +227,10 @@ public sealed class ContractTests
     [Fact]
     public void FormatRequestCarriesExpectedFingerprintForVersionCheck()
     {
-        const string payload = """
-            {"documentId":"d_1a2b","operationKey":"op_uuid","expectedFingerprint":"sha256:abc"}
-            """;
+        var payload = "{\"documentId\":\"d_1a2b\",\"operationKey\":\"op_uuid\",\"expectedFingerprint\":\""
+                      + SampleFingerprint + "\"}";
         var request = JsonSerializer.Deserialize(payload, BridgeJsonContext.Default.FormatRequest);
-        Assert.Equal("sha256:abc", request!.ExpectedFingerprint);
+        Assert.Equal(SampleFingerprint, request!.ExpectedFingerprint);
     }
 
     [Fact]

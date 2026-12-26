@@ -16,7 +16,7 @@ import type {
   SectionInfo,
   StyleInfo,
 } from "@word-agent/protocol";
-import { hashText } from "./hash.js";
+import { hashText } from "@word-agent/protocol";
 import { normalizeOfficeError, OfficeCallError } from "./errors.js";
 import { runInWord } from "./host.js";
 

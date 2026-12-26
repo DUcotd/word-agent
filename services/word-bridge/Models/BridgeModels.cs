@@ -71,7 +71,7 @@ public sealed record BridgeSessionInfo
     [JsonPropertyName("paragraphCount")]
     public int ParagraphCount { get; init; }
 
-    /// <summary>内容指纹（"sha256:..." 前缀），由段落数、首段哈希、末段哈希、样式集合哈希组合而成。</summary>
+    /// <summary>规范文档指纹（"doc-fp-v1:..."，见 docs/engineering/FINGERPRINT-CONTRACT.md）：由段落数、首段文本哈希、末段文本哈希决定，不含样式集合。采集失败为 "doc-fp-v1:unavailable"。</summary>
     [JsonPropertyName("fingerprint")]
     public string Fingerprint { get; init; } = string.Empty;
 }

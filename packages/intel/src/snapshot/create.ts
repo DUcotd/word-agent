@@ -13,7 +13,7 @@ import type {
   SectionInfo,
   StyleInfo,
 } from "@word-agent/protocol";
-import { documentFingerprint, hashText } from "../hashing.js";
+import { documentFingerprint, hashText } from "@word-agent/protocol";
 import { computeChapterPaths } from "./chapterPath.js";
 
 /** createSnapshot 的入参：邻居哈希与章节路径可省略，其余字段必须由采集层给出。 */
@@ -124,11 +124,12 @@ export function createSnapshot(input: CreateSnapshotInput): DocumentSnapshot {
 
   const meta = { ...input.meta };
   if (!meta.hash || meta.hash.length === 0) {
+    // 规范 doc-fp-v1：只吃段落数（节点数）与首末段原文，不再传哈希与样式集合。
+    // 首末段取节点数组首尾的原始 text（未规范化，由 hashText 内部规范化）。
     meta.hash = documentFingerprint({
-      nodeCount: nodes.length,
-      firstTextHash: nodes.length > 0 ? nodes[0]!.textHash : hashText(""),
-      lastTextHash: nodes.length > 0 ? nodes[nodes.length - 1]!.textHash : hashText(""),
-      styleIds: styles.map((style) => style.styleId),
+      paragraphCount: nodes.length,
+      firstText: nodes[0]?.text ?? "",
+      lastText: nodes[nodes.length - 1]?.text ?? "",
     });
   }
 

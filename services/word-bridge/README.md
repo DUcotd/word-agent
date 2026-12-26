@@ -171,13 +171,13 @@ dotnet build tests\WordBridge.Tests.csproj
 .\tests\bin\Debug\net10.0\WordBridge.Tests.exe
 ```
 
-**49 个用例全部通过**，覆盖：
+**84 个用例全部通过**，覆盖：
 
 - 鉴权：token / Origin 白名单 / 时间戳偏差（过去与未来）/ 非数字时间戳 / 缺 nonce / nonce 重放 / nonce 过期复用；
 - JSON 契约：camelCase 字段名、`BindMethod` 序列化值、`requiresReconcile` 只在超时出现、
   `pageNumber` 在不可见时**不出现**、`documentPathUnchanged` 如实反映比较结果；
 - 幂等：命中/未命中/空 key/过期淘汰；
-- 文本规范化与 SHA-256 指纹（含已知向量 `sha256("abc")`）；
+- 文本规范化、规范文本哈希与 `doc-fp-v1` 文档指纹（含共享向量三组逐条对拍与已知 `sha256("abc")`）；
 - 路径守卫：导出目录内/外、父目录穿越、扩展名、唯一性；
 - STA 队列：线程亲和性、串行性、异常传播、**超时后工作项继续执行**。
 
@@ -191,8 +191,10 @@ dotnet build tests\WordBridge.Tests.csproj
 3. **`/doc/undo-record` 目前只演示开启/关闭**，未把整批写操作包进同一个事务；
    真实事务接入在 Phase 4（`FormatCommand` 的调用方应使用 `UndoRecordScope`）。
 4. **`/doc/omath` 限制**：最多扫描 5000 段 / 500 个公式，超出返回 `truncated:true`。
-5. **指纹算法**与 `@word-agent/intel` 的 `documentFingerprint` 语义一致
-   （节点数 + 首段哈希 + 末段哈希 + 样式集合哈希），但**尚未做跨实现比对验证**。
+5. **指纹算法**采用跨端规范 `doc-fp-v1`（见 `docs/engineering/FINGERPRINT-CONTRACT.md`）：
+   段落数 + 首段文本哈希 + 末段文本哈希，**不含样式集合**（仅样式变化是已知盲区）。
+   C# 与 TS 共用固定向量 `packages/protocol/vectors/doc-fp-v1.json` 并逐条断言，
+   但**尚未完成真机跨端对拍**（在真实 Word 中比对任务窗格与 Bridge 的指纹）。
 6. **审计日志不记录正文**，只记录 documentId / command / operationKey / 耗时 / 错误码 / STA 线程 ID。
 7. 端口文件写失败不会让服务退出（加载项仍可用已知端口访问），但会在 `/health` 的
    `stateFileError` 与日志中暴露。

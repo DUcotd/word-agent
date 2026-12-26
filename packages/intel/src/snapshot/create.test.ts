@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { StyleInfo } from "@word-agent/protocol";
-import { hashText } from "../hashing.js";
+import { documentFingerprint, hashText, type StyleInfo } from "@word-agent/protocol";
 import { heading, node, paragraph } from "../testing/fixtures.js";
 import { createSnapshot, linkNeighborHashes, neighborIndexMap } from "./create.js";
 
@@ -15,6 +14,8 @@ describe("createSnapshot", () => {
 
     expect(snapshot.nodes).toHaveLength(3);
     expect(snapshot.nodes[0]!.textHash).toBe(hashText("第一章"));
+    // textHash 为裸 64 位小写 hex（doc-fp-v1 契约），不再带 sha256: 前缀。
+    expect(snapshot.nodes[0]!.textHash).toMatch(/^[0-9a-f]{64}$/);
     expect(snapshot.nodes[1]!.chapterPath).toEqual(["第一章"]);
     expect(snapshot.nodes[1]!.neighborBeforeHash).toBeNull();
     expect(snapshot.nodes[1]!.neighborAfterHash).toBe(hashText("第二段。"));
@@ -41,9 +42,36 @@ describe("createSnapshot", () => {
     expect(snapshot.nodes[0]!.neighborBeforeHash).toBe("preset-hash");
   });
 
-  it("meta.hash 为空时自动算文档指纹", () => {
+  it("meta.hash 为空时按 doc-fp-v1 自动算文档指纹（节点数 + 首末节点原文）", () => {
     const snapshot = createSnapshot({ meta, nodes: [paragraph("p1", "甲")] });
-    expect(snapshot.meta.hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(snapshot.meta.hash).toBe(documentFingerprint({ paragraphCount: 1, firstText: "甲", lastText: "甲" }));
+    expect(snapshot.meta.hash).toMatch(/^doc-fp-v1:[0-9a-f]{64}$/);
+  });
+
+  it("多节点时取节点数组首尾原文与节点总数（含标题节点）", () => {
+    const nodes = [heading("h1", "第一章", 1), paragraph("p1", "第一段。"), paragraph("p2", "第二段。")];
+    const snapshot = createSnapshot({ meta, nodes });
+    expect(snapshot.meta.hash).toBe(
+      documentFingerprint({ paragraphCount: 3, firstText: "第一章", lastText: "第二段。" }),
+    );
+    // 段落数变化（即使首末段相同）也会改变指纹。
+    const shorter = createSnapshot({ meta, nodes: [heading("h1", "第一章", 1), paragraph("p1", "第二段。")] });
+    expect(shorter.meta.hash).not.toBe(snapshot.meta.hash);
+  });
+
+  it("空文档按 paragraphCount=0 与空首末段计算（命中共享空文档向量）", () => {
+    const snapshot = createSnapshot({ meta, nodes: [] });
+    expect(snapshot.meta.hash).toBe(documentFingerprint({ paragraphCount: 0, firstText: "", lastText: "" }));
+    expect(snapshot.meta.hash).toBe("doc-fp-v1:035a1d6550f7017ff7d05c9f2b96fd894a286d518406813de07cde465908606b");
+  });
+
+  it("首末段原文的空白/零宽变体得到同一指纹（内部先规范化）", () => {
+    const plain = createSnapshot({ meta, nodes: [paragraph("p1", "第一章 绪论"), paragraph("p2", "本章 小结。")] });
+    const variant = createSnapshot({
+      meta,
+      nodes: [paragraph("p1", "  第一章\u200b\t绪论  "), paragraph("p2", "本章\u3000小结。\r\n")],
+    });
+    expect(variant.meta.hash).toBe(plain.meta.hash);
   });
 
   it("meta.hash 已给出时原样保留", () => {
@@ -60,13 +88,14 @@ describe("createSnapshot", () => {
     expect(snapshot.builtAt).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
-  it("样式集合参与自动指纹计算", () => {
+  it("样式集合不参与 v1 指纹：有无样式得到相同 meta.hash（契约已知限制）", () => {
     const styles: StyleInfo[] = [
       { styleId: "Normal", name: "正文", type: "paragraph", baseStyleId: null, baseStyleChain: ["Normal"], builtIn: true },
     ];
     const withStyle = createSnapshot({ meta, nodes: [paragraph("p1", "甲")], styles });
     const withoutStyle = createSnapshot({ meta, nodes: [paragraph("p1", "甲")] });
-    expect(withStyle.meta.hash).not.toBe(withoutStyle.meta.hash);
+    expect(withStyle.meta.hash).toBe(withoutStyle.meta.hash);
+    expect(withStyle.meta.hash).toBe(documentFingerprint({ paragraphCount: 1, firstText: "甲", lastText: "甲" }));
   });
 
   it("不修改入参节点", () => {

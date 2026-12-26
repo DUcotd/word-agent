@@ -18,7 +18,7 @@
 
 import type { SnapshotRef } from "@word-agent/protocol";
 import { captureDocumentSnapshot, restoreFromSnapshot } from "./snapshot.js";
-import { sha256Hex } from "./hash.js";
+import { sha256Hex } from "@word-agent/protocol";
 
 export interface RestoreWithBackupResult {
   restoredChars: number;
@@ -214,6 +214,9 @@ export async function restoreWithBackup(
  * 为什么需要：文档标识是路径，而路径可以不变、内容却已经被换成别的东西
  * （另存为、被别的程序改写）。恢复前把快照内容哈希一遍并与记录比对，
  * 能在真正写入之前发现"这份快照已经对不上了"。
+ *
+ * 注意：这是对 .docx 二进制内容做摘要，不是 doc-fp-v1 文档指纹，因此保留 `sha256:`
+ * 前缀以区分用途；sha256Hex 来自 @word-agent/protocol 的唯一规范实现。
  */
 export function snapshotContentFingerprint(bytes: Uint8Array): string {
   return `sha256:${sha256Hex(bytes)}`;

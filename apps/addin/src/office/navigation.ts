@@ -11,7 +11,7 @@
 
 import { normalizeOfficeError, OfficeCallError } from "./errors.js";
 import { runInWord } from "./host.js";
-import { hashText } from "./hash.js";
+import { hashText } from "@word-agent/protocol";
 
 /** 跳转到指定页。页码 1 基。 */
 export async function gotoPage(pageIndex: number, select = false): Promise<void> {

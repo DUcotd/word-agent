@@ -1,7 +1,9 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using WordBridge.Models;
 
 namespace WordBridge.Com;
@@ -22,6 +24,14 @@ namespace WordBridge.Com;
 /// </summary>
 public sealed class DocumentResolver
 {
+    /// <summary>规范文档指纹（doc-fp-v1）的版本前缀。</summary>
+    public const string FingerprintPrefix = "doc-fp-v1:";
+
+    /// <summary>采集失败时的指纹标记；不得编造指纹。</summary>
+    public const string FingerprintUnavailable = FingerprintPrefix + "unavailable";
+
+    private const string FingerprintScheme = "doc-fp-v1";
+
     [DllImport("ole32.dll")]
     private static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable pprot);
 
@@ -268,6 +278,7 @@ public sealed class DocumentResolver
     ///
     /// 与 <c>BridgeSessionInfo.Fingerprint</c> 是同一个函数——两处各算一遍的话，
     /// "写入前"与"会话列表里看到的"永远对不上，核对就变成了摆设。
+    /// 采集失败时返回 <see cref="FingerprintUnavailable"/>；无法读取段落集合时返回 null。
     /// </summary>
     public static string? FingerprintOf(object document)
     {
@@ -285,8 +296,10 @@ public sealed class DocumentResolver
     }
 
     /// <summary>
-    /// 内容指纹：对 (段落数, 首段哈希, 末段哈希, 样式集合哈希) 组合哈希。
-    /// 与 <c>@word-agent/intel</c> 的 <c>documentFingerprint</c> 语义一致（计划 4.9.2 第 2 步）。
+    /// 文档内容指纹，规范 <c>doc-fp-v1</c>（见 docs/engineering/FINGERPRINT-CONTRACT.md）。
+    /// 只由段落数、首段与末段文本决定；v1 不包含样式集合。算法在 <see cref="DocumentFingerprint"/>，
+    /// 与 TS 侧 <c>@word-agent/protocol</c> 的 <c>documentFingerprint</c> 共用固定向量。
+    /// 任何读取失败都返回 <see cref="FingerprintUnavailable"/>，绝不编造指纹。
     /// </summary>
     private static string ComputeFingerprint(object document, int paragraphCount)
     {
@@ -294,13 +307,11 @@ public sealed class DocumentResolver
         {
             var first = ReadParagraphText(document, 1);
             var last = ReadParagraphText(document, Math.Max(1, paragraphCount));
-            var styles = ReadStyleIds(document);
-            var combined = $"{paragraphCount}|{HashText(first)}|{HashText(last)}|{HashText(styles)}";
-            return "sha256:" + HashText(combined);
+            return DocumentFingerprint(paragraphCount, first, last);
         }
         catch
         {
-            return "sha256:unavailable";
+            return FingerprintUnavailable;
         }
     }
 
@@ -331,6 +342,7 @@ public sealed class DocumentResolver
 
             range = ComBridge.Get(paragraph, "Range");
             var text = range is null ? null : ComBridge.GetString(range, "Text");
+            // 返回规范化文本；DocumentFingerprint 会经 TextHash 再规范化一次（幂等）。
             return NormalizeText(text);
         }
         catch
@@ -345,56 +357,22 @@ public sealed class DocumentResolver
         }
     }
 
-    /// <summary>样式集合：只取样式名排序后拼接，不读取样式定义，避免大文档开销。</summary>
-    private static string ReadStyleIds(object document)
-    {
-        object? styles = null;
-        try
-        {
-            styles = ComBridge.Get(document, "Styles");
-            if (styles is null)
-            {
-                return string.Empty;
-            }
+    // 以下两个正则的字符集是 doc-fp-v1 契约的显式清单（docs/engineering/FINGERPRINT-CONTRACT.md §1），
+    // 必须与 TS 侧逐码点一致。不要用 char.IsWhiteSpace / \s 代替：它们还会吞掉 U+001C–U+001F 等
+    // 契约未列出的字符，导致两端对同一文档得到不同指纹。
+    private static readonly Regex ZeroWidthRegex = new(
+        @"[\u200B-\u200F\u2060\uFEFF]",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-            var count = ComBridge.GetInt(styles, "Count");
-            var names = new List<string>();
-            for (var i = 1; i <= count; i++)
-            {
-                object? style = null;
-                try
-                {
-                    style = ComBridge.Get(styles, "Item", i);
-                    var name = style is null ? null : ComBridge.GetString(style, "NameLocal");
-                    if (!string.IsNullOrWhiteSpace(name))
-                    {
-                        names.Add(name!);
-                    }
-                }
-                catch
-                {
-                    // 个别样式不可读时忽略
-                }
-                finally
-                {
-                    ComBridge.Release(style);
-                }
-            }
+    private static readonly Regex WhitespaceRegex = new(
+        @"[\u0007\u0009-\u000D\u0020\u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000]+",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-            names.Sort(StringComparer.Ordinal);
-            return string.Join("\u001f", names);
-        }
-        catch
-        {
-            return string.Empty;
-        }
-        finally
-        {
-            ComBridge.Release(styles);
-        }
-    }
-
-    /// <summary>文本规范化：折叠空白并 trim，避免 Word 的段落标记影响哈希。</summary>
+    /// <summary>
+    /// 文本规范化（doc-fp-v1）：先 NFC，再删除零宽/BOM（U+200B–U+200F、U+2060、U+FEFF），
+    /// 然后把契约列出的连续空白折叠为单个 ASCII 空格，最后只删除首尾 ASCII 空格。
+    /// null 或空串返回空串；结果幂等。处理顺序与 TS 侧一致。
+    /// </summary>
     public static string NormalizeText(string? text)
     {
         if (string.IsNullOrEmpty(text))
@@ -402,34 +380,39 @@ public sealed class DocumentResolver
             return string.Empty;
         }
 
-        var builder = new StringBuilder(text.Length);
-        var lastWasSpace = false;
-        foreach (var ch in text)
-        {
-            // Word 用 CR 表示段落标记、BEL 表示单元格标记，统一视为空白
-            if (ch is '\r' or '\n' or '\t' or '\a' or ' ' || char.IsWhiteSpace(ch))
-            {
-                if (!lastWasSpace)
-                {
-                    builder.Append(' ');
-                    lastWasSpace = true;
-                }
-
-                continue;
-            }
-
-            builder.Append(ch);
-            lastWasSpace = false;
-        }
-
-        return builder.ToString().Trim();
+        var normalized = text.Normalize(NormalizationForm.FormC);
+        normalized = ZeroWidthRegex.Replace(normalized, string.Empty);
+        normalized = WhitespaceRegex.Replace(normalized, " ");
+        return normalized.Trim(' ');
     }
 
-    /// <summary>SHA-256 小写十六进制。</summary>
+    /// <summary>原始字符串的 SHA-256 小写十六进制（不规范化、无前缀），保留给文档 ID/实例 ID 等既有用途。</summary>
     public static string HashText(string text)
     {
         var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(text));
         return Convert.ToHexString(bytes).ToLowerInvariant();
+    }
+
+    /// <summary>规范文本哈希（doc-fp-v1）：对 <see cref="NormalizeText"/> 的结果做 SHA-256，返回裸 64 位小写 hex。</summary>
+    public static string TextHash(string? text) => HashText(NormalizeText(text));
+
+    /// <summary>
+    /// 文档指纹（doc-fp-v1）。payload 为 <c>"doc-fp-v1\n{paragraphCount}\n{TextHash(firstText)}\n{TextHash(lastText)}\n"</c>，
+    /// 返回 <c>"doc-fp-v1:" + HashText(payload)</c>；不包含样式集合。契约见 docs/engineering/FINGERPRINT-CONTRACT.md。
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="paragraphCount"/> 为负数。</exception>
+    public static string DocumentFingerprint(int paragraphCount, string? firstText, string? lastText)
+    {
+        if (paragraphCount < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(paragraphCount), paragraphCount, "paragraphCount 不能为负数。");
+        }
+
+        var payload = FingerprintScheme + "\n"
+                      + paragraphCount.ToString(CultureInfo.InvariantCulture) + "\n"
+                      + TextHash(firstText) + "\n"
+                      + TextHash(lastText) + "\n";
+        return FingerprintPrefix + HashText(payload);
     }
 
     /// <summary>文档标识：实例 ID + 序号 + 路径哈希，保证进程内稳定且不含正文信息。</summary>
