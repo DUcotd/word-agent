@@ -67,7 +67,7 @@ Invoke-RestMethod -Uri "http://127.0.0.1:$port/analyze" -Method POST -Headers $h
 无需鉴权（用于 Host 探活）。
 
 ```json
-{ "ok": true, "version": "0.1.0", "pymupdfVersion": "2.1",
+{ "ok": true, "version": "0.2.0", "pymupdfVersion": "2.1",
   "mupdfVersion": "2.1.1.28.6", "uptimeMs": 2680 }
 ```
 

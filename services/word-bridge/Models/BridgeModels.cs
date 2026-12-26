@@ -14,7 +14,7 @@ public sealed record BridgeHealth
 
     /// <summary>Bridge 版本。</summary>
     [JsonPropertyName("version")]
-    public string Version { get; init; } = "0.1.0";
+    public string Version { get; init; } = "0.2.0";
 
     /// <summary>Word 主版本，例如 "16.0"；无运行实例时为 null。</summary>
     [JsonPropertyName("wordVersion")]

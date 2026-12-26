@@ -1,6 +1,6 @@
 {
   "name": "word-agent",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Word 专业文档 AI Agent — 计划中心、事务化、可验证的 Word 加载项",
   "packageManager": "pnpm@11.25.0",

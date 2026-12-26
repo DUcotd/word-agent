@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 /** Gateway 版本号，随包版本递增；/health 返回给加载项做兼容性判断。 */
-export const GATEWAY_VERSION = "0.1.0";
+export const GATEWAY_VERSION = "0.2.0";
 
 /** 默认端口（计划 3.1：本地 Gateway 固定端口，便于加载项配置）。 */
 export const DEFAULT_PORT = 5178;

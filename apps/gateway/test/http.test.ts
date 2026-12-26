@@ -8,7 +8,7 @@ describe("GET /health", () => {
       const response = await gw.app.inject({ method: "GET", url: "/health" });
       expect(response.statusCode).toBe(200);
       const body = response.json();
-      expect(body).toMatchObject({ ok: true, version: "0.1.0", providers: 0 });
+      expect(body).toMatchObject({ ok: true, version: "0.2.0", providers: 0 });
       expect(typeof body.uptimeMs).toBe("number");
       expect(body.uptimeMs).toBeGreaterThanOrEqual(0);
     } finally {

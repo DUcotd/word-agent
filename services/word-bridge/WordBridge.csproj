@@ -21,7 +21,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>WordBridge</RootNamespace>
     <AssemblyName>WordBridge</AssemblyName>
-    <Version>0.1.0</Version>
+    <Version>0.2.0</Version>
     <InvariantGlobalization>true</InvariantGlobalization>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <!-- 后期绑定需要 dynamic/reflection，关闭裁剪相关分析噪音 -->

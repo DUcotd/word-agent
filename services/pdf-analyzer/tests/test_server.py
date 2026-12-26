@@ -79,7 +79,7 @@ class ServerTestCase(unittest.TestCase):
         status, data = self.request("GET", "/health", omit=("X-WAI-Token", "Origin"))
         self.assertEqual(status, 200)
         self.assertTrue(data["ok"])
-        self.assertEqual(data["version"], "0.1.0")
+        self.assertEqual(data["version"], "0.2.0")
         self.assertIn("pymupdfVersion", data)
         self.assertNotEqual(data["pymupdfVersion"], "unknown")
 

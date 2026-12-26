@@ -23,12 +23,12 @@ describe("probePdfAnalyzer", () => {
 
   it("可达时记录版本与 PyMuPDF 版本", async () => {
     const client = fakeClient({
-      health: async () => ({ ok: true, version: "0.1.0", pymupdfVersion: "2.1" }),
+      health: async () => ({ ok: true, version: "0.2.0", pymupdfVersion: "2.1" }),
       status: { reachable: true, health: null, error: null },
     });
     const result = await probePdfAnalyzer(client);
     expect(result?.reachable).toBe(true);
-    expect(result?.version).toBe("0.1.0");
+    expect(result?.version).toBe("0.2.0");
     expect(result?.pymupdfVersion).toBe("2.1");
     expect(result?.error).toBeUndefined();
   });
@@ -46,7 +46,7 @@ describe("probePdfAnalyzer", () => {
 
   it("记录探活耗时（用于区分「慢」与「不通」）", async () => {
     const client = fakeClient({
-      health: async () => ({ ok: true, version: "0.1.0" }),
+      health: async () => ({ ok: true, version: "0.2.0" }),
       status: { reachable: true, health: null, error: null },
     });
     const result = await probePdfAnalyzer(client);
@@ -56,7 +56,7 @@ describe("probePdfAnalyzer", () => {
 
   it("服务返回 ok=false 时按不可达处理", async () => {
     const client = fakeClient({
-      health: async () => ({ ok: false, version: "0.1.0" }),
+      health: async () => ({ ok: false, version: "0.2.0" }),
       status: { reachable: false, health: null, error: "服务返回 ok=false" },
     });
     const result = await probePdfAnalyzer(client);

@@ -16,7 +16,7 @@
   xsi:type="TaskPaneApp">
 
   <Id>fbc4d503-3208-4f7e-8e69-8740983ccd00</Id>
-  <Version>0.1.0</Version>
+  <Version>0.2.0</Version>
   <ProviderName>Word Agent</ProviderName>
   <DefaultLocale>zh-CN</DefaultLocale>
   <DisplayName DefaultValue="Word Agent" />

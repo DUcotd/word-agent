@@ -1020,7 +1020,7 @@ public sealed record HealthEnvelope
     public bool Ok { get; init; }
 
     [System.Text.Json.Serialization.JsonPropertyName("version")]
-    public string Version { get; init; } = "0.1.0";
+    public string Version { get; init; } = "0.2.0";
 
     [System.Text.Json.Serialization.JsonPropertyName("wordVersion")]
     public string? WordVersion { get; init; }
@@ -1071,7 +1071,7 @@ public sealed class BridgeRuntimeInfo
     private readonly DateTimeOffset _startedAt = DateTimeOffset.UtcNow;
 
     /// <summary>Bridge 版本。</summary>
-    public string Version { get; } = "0.1.0";
+    public string Version { get; } = "0.2.0";
 
     /// <summary>启动至今毫秒数。</summary>
     public long UptimeMs => (long)(DateTimeOffset.UtcNow - _startedAt).TotalMilliseconds;

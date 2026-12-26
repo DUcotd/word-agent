@@ -19,7 +19,7 @@ public sealed class ContractTests
         var health = new HealthEnvelope
         {
             Ok = true,
-            Version = "0.1.0",
+            Version = "0.2.0",
             WordVersion = "16.0",
             WordBuild = "16.0.20326.20318",
             StaThread = true,

@@ -3,7 +3,7 @@
 > 本文件记录**当前实际**进度：已验证的事实、未验证的清单、已知偏差。
 > 历史轮次的修复记录在 [CHANGELOG.md](CHANGELOG.md)；发布验证状态见 [docs/engineering/RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md)。
 > 规则：任何未在真实 Word / 干净环境中验证的能力都保留「待验证」；测试数量与代码规模以命令输出为准，不在本文手填合计。
-> 最后更新：2026-12-26（M4 文档对账完成；M4 代码与定向测试完成，完整整链/打包验收与最终发布由 Lead 收口）
+> 最后更新：2026-12-26（0.2.0 本地发布候选：版本号统一、完整测试与服务整跑、本地打包完成；未 tag/push/发布，真实安装与真机计划执行仍待验证）
 
 ## 当前里程碑
 
@@ -12,25 +12,26 @@
 | M1 规范文档指纹 `doc-fp-v1` | ✅ 代码与向量测试通过；⚠️ 真机对拍不可用 | TS（`packages/protocol/src/fingerprint.ts`）与 C#（`services/word-bridge/Com/DocumentResolver.cs`）逐条断言共享向量；真实 Word 中 `doc.fingerprintCrossCheck` 因 Bridge `/sessions` 为空而 unavailable |
 | M2 共享内核 `@word-agent/engine` | ✅ 完成 | 编排/计划/策略/工具循环/文档对话/执行与回滚/Skills 迁入 engine；`extensions`、`rules`、intel 的 Anchor Resolver/Verification/budget/rules、engine 的 TransactionManager/Router/AgentLoop/settings 等旧实现与对应测试清理；见 [M2-KERNEL-API.md](docs/engineering/M2-KERNEL-API.md) |
 | M3 UI controllers + DOM 行为测试 | ✅ 完成 | `apps/addin/src/controllers/`（chat/plan/operationLog/settings/diagnostics/conversation/app）+ `hooks/useAppBootstrap.ts` + `state/slices/`；组件只渲染并调用 controller；jsdom 行为测试 + `architecture.test.ts` 守卫 |
-| M4 发布链路与文档对账 | ✅ 代码 + 定向测试完成；整链待验收 / 草稿 | release-chain-m4：Host 健康端口文件名 `bridge.port`、端口文件缺失/过期为 `Degraded`、安装布局自动识别与托管 gateway/加载项服务（`serve-addin` 静态 + `/__gw` `/__pdf` `/__bridge` 反向代理）、自动重启日志 `StreamWriter` 句柄修复；Host **18** 测试与 `serve-addin` **10** 测试通过。com-fix-m4：COM 部分写入回滚 / 超时 reconcile、`paragraphIndex` 1-based 转换、诊断健康门控，4 个新测试文件与 bridge/guard 测试通过。文档对账完成。**未整跑 `Test-Services.ps1`、未实际运行 `Install.ps1`/`Uninstall.ps1`、真实桌面 Word / 干净 VM 未验证**；最终由 Lead 收口 |
+| M4 发布链路与文档对账 | ✅ 代码 + 文档对账 + 整跑验证完成；本地发布候选（未发布） | release-chain-m4：Host 健康端口文件名 `bridge.port`、端口文件缺失/过期为 `Degraded`、安装布局自动识别与托管 gateway/加载项服务（`serve-addin` 静态 + `/__gw` `/__pdf` `/__bridge` 反向代理）、自动重启日志 `StreamWriter` 句柄修复；com-fix-m4：COM 部分写入回滚 / 超时 reconcile、`paragraphIndex` 1-based 转换、诊断健康门控。2026-12-26 `Test-Services.ps1` 整跑通过（word-bridge 84、host 18、`serve-addin` 10、pdf-analyzer 57）。文档对账完成；产品版本统一为 0.2.0 并本地构建 0.2.0 发布候选安装包。**未实际运行 `Install.ps1`/`Uninstall.ps1`、真实桌面 Word 写入与干净 VM 未验证** |
 
-**版本**：根 `package.json` 仍为 **0.1.0**；**0.2.0 为未发布草稿**，未 bump、未打 tag、未 push。
+**版本**：产品版本已统一为 **0.2.0**（根与 workspace `package.json`、`apps/addin/manifest.xml`、.NET `<Version>`、`GATEWAY_VERSION`/`SERVICE_VERSION`、Word Bridge `/health.version`、安装包 `VERSION`）；状态为**本地发布候选（未发布）**，未打 tag、未 push。诊断/基准报告 `schemaVersion: "1.0"` 与诊断探针 `probeVersion: "0.1.0"` 是独立的结构/探针版本，保持不变（见 [RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md)）。
 
 ## 验证状态摘要（截至 2026-12-26）
 
 | 套件 / 检查 | 状态 | 刷新方式 |
 |---|---|---|
-| TypeScript 工作区 | 通过（M3 收尾中；addin 套件最近已知 956 passed / 4 skipped，2026-12-26） | `pnpm test` / `pnpm verify` |
-| M1 指纹向量（TS + C#） | 通过 | 见 `pnpm verify` 与 `Test-Services.ps1` |
-| C#（word-bridge） | 84 通过（截至 M3，2026-12-26） | `tools/dev/Test-Services.ps1`（整跑会重建运行中的 WordBridge.exe） |
-| C#（host 定向） | 18 通过 = 9 `ServiceCatalogTests` + 9 `ServiceSupervisorTests`（2026-12-26，release-chain-m4 单独构建运行 `services/host/tests/WordAgentHost.Tests.csproj`，控制台 runner、无 NuGet） | `WordAgentHost.Tests.exe` / `Test-Services.ps1` |
-| `serve-addin` 代理/静态测试 | 10 通过（`node --test installer/package/serve-addin.test.mjs`，2026-12-26） | 同左 |
-| Python（PDF Analyzer） | 57 通过（截至 M3） | `tools/dev/Test-Services.ps1` |
-| 真实 Word 任务窗格（Word 16.0.20326） | 已加载；聊天经本地 Gateway/模型得到回答；诊断已运行并保存报告（Word API 探针 available） | 见 [RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md) |
+| TypeScript 工作区 | ✅ 通过（2026-12-26）：`pnpm typecheck` / `pnpm build` / `pnpm test` 均 exit 0；**1832 passed / 4 skipped**（protocol 76、intel 83、engine 366、tools 135、addin 998 passed / 4 skipped、gateway 118、benchmarks 56） | `pnpm test` / `pnpm verify` |
+| M1 指纹向量（TS + C#） | ✅ 通过 | 见 `pnpm test` 与 `Test-Services.ps1` |
+| C#（word-bridge） | ✅ 84 passed / 0 failed（2026-12-26，`Test-Services.ps1` 整跑） | `tools/dev/Test-Services.ps1` |
+| C#（host） | ✅ 18 passed / 0 failed = 9 `ServiceCatalogTests` + 9 `ServiceSupervisorTests`（2026-12-26，`Test-Services.ps1` 整跑） | `tools/dev/Test-Services.ps1` |
+| `serve-addin` 代理/静态测试 | ✅ 10 passed / 0 failed（2026-12-26，`Test-Services.ps1` 整跑） | `tools/dev/Test-Services.ps1` |
+| Python（PDF Analyzer） | ✅ 57 passed / OK（2026-12-26，`Test-Services.ps1` 整跑） | `tools/dev/Test-Services.ps1` |
+| 真实 Word 任务窗格（Word 16.0.20326） | 已加载；聊天经本地 Gateway/模型得到回答；诊断已运行并保存报告（Word API 探针 available；2026-12-26 会话） | 见 [RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md) |
 | M1 真实跨端指纹对拍 | ⚠️ 不可用（已知限制：.NET Bridge ROT 枚举看不到会话） | `doc.fingerprintCrossCheck` 探针 |
 | M2 计划批准/执行/撤销（真实 Word） | ⚠️ 本次会话未演练（仅单元/行为测试） | 需真实 Word 手工验收 |
 | Benchmark 26 用例 | ❌ 未验证：0/26 执行、26 跳过、结论 `unverified` | `pnpm bench`；`benchmarks/reports/latest.md` |
 | 干净 VM 安装/卸载 | ❌ 未执行 | `installer/README.md` 第 6 节清单 |
+| 本地 0.2.0 打包 | ✅ 构建成功（2026-12-26，exit 0）：`dist-package/` 398.1 MB / 705 文件，`dist-package-0.2.0.zip` 221,772,690 字节（SHA-256 与组件明细见 [RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md)）；**未安装验证** | `installer/Build-Package.ps1` |
 
 ## 真机已验证（Phase 0，2026-12-02，PowerShell + Word COM 后期绑定）
 
@@ -62,8 +63,9 @@
 ## 打包与安装（状态）
 
 - 打包脚本：`installer/Build-Package.ps1`（路线：vite-dist、Node SEA、.NET self-contained win-x64、PyInstaller onefile；必要时回退 bundle/源码）。
-- 历史打包体积/文件数（如 404MB/705 文件、旧 zip 体积）已过时且未在 M4 重新实测，本文不再引用；以新产物中的 `BUILD-INFO.json` 与压缩包实际大小为准。
-- 仓库根目录的 `dist-package-0.1.0.zip` 是 0.1.0 的旧产物，不代表 0.2.0 已打包或已验证。
+- **2026-12-26 本地打包 0.2.0 成功**（exit 0，默认参数，234.8s）：`dist-package/` 398.1 MB / 705 文件；组件为 addin `vite-dist`（21 文件 / 11.4 MB）、gateway `node-sea`（2 / 92.6 MB）、bridge `self-contained-win-x64`（337 / 105.8 MB）、host `self-contained-win-x64`（335 / 105.5 MB）、pdf-analyzer `pyinstaller-onefile`（1 / 82.7 MB）；`VERSION` 与 `dist-package/manifest.xml` 为 0.2.0，`BUILD-INFO.json` notes 为空。
+- `dist-package-0.2.0.zip`：221,772,690 字节（约 211.5 MB），SHA-256 `45C55CBBC27B690CB7C90DBB4D36C9D1EC14B9C2066A68C8EBFB6FDF594564A5`；`SHA256SUMS.txt` 覆盖 706 个文件。该 zip 仅本地构建、被 `.gitignore` 忽略，不随仓库提交，**未安装验证**。
+- 仓库根目录的 `dist-package-0.1.0.zip`（2026-12-02，213,615,577 字节）是 0.1.0 的旧产物，不代表 0.2.0；新产物以 `dist-package/BUILD-INFO.json` 与 `dist-package-0.2.0.zip` 为准。
 - 安装/卸载脚本支持 `-WhatIf`、journal 回滚与无残留校验；M4 已修复安装布局下 Host 对 gateway、加载项静态/代理服务、PDF Analyzer 的托管与健康检查（安装布局 gateway 端口解析 `WAI_GATEWAY_PORT` → 5178、忽略 `PORT`，并同步传给 gateway.exe 与 `serve-addin --gateway-port`；卸载进程识别新增 InstallDir 下的 gateway.exe / pdf exe 与 `node serve-addin.mjs`，并断言 `/healthz` 不再响应）。
 - **`Install.ps1` / `Uninstall.ps1` 未被实际运行**；**干净 VM 与真实桌面 Word 均未验证**；`installer/README.md` 第 6 节是待人工执行的清单。
 
@@ -81,10 +83,10 @@
 | SaveCopyAs 无副作用备份（经 Bridge） | ⚠️ 待验证 | 需真实 Word 文档验证 `documentPathUnchanged`/`documentNameUnchanged`；Phase 0 曾超时 |
 | 3 文档 20 次绑定正确率 | ⚠️ 待验证 | 需真实 Word + 多文档；ROT 受限会话无法测 |
 | Host 自动重启真实故障注入 / 开机自启 | ⚠️ 未实测 | 重启逻辑与日志 `StreamWriter` 句柄修复由 `ServiceSupervisorTests` 覆盖（此前每次重启因日志文件被占用失败）；本机未制造真实故障或写注册表 |
-| 完整 `Test-Services.ps1` 整跑 | ⚠️ 未执行 | 会重建运行中的 `WordBridge.exe`；release-chain-m4 只分别跑了 host 构建/测试与 `serve-addin` 测试，需 Lead 在收口时整跑 |
+| 完整 `Test-Services.ps1` 整跑 | ✅ 已执行（2026-12-26） | exit 0：word-bridge 84、host 18、`serve-addin` 10、pdf-analyzer 57 全部通过；脚本会重建 `WordBridge.exe`，服务运行时勿跑 |
 | `Install.ps1` / `Uninstall.ps1` 实际运行 | ⚠️ 未执行 | 安装布局由单元/目录测试覆盖；需在干净 VM 与真实桌面 Word 实际跑安装、启动、诊断、卸载 |
 | 混合内容 / 打包后加载项代理链路 | ⚠️ 待真机 | `serve-addin.test.mjs` 10 项覆盖代理/静态/错误语义；仍需安装后在真实桌面 Word 验证 `/__gw` `/__pdf` `/__bridge` |
-| 打包产物与安装脚本（M4 改动后） | ⚠️ 待重跑 | 未运行完整打包；需 Lead 在收口时执行并记录 |
+| 打包产物运行验收（M4 改动后） | ⚠️ 待验证 | 2026-12-26 已本地构建 `dist-package/` 与 `dist-package-0.2.0.zip`（构建 exit 0）；尚未安装、未启动打包后的 Host/代理/加载项链路，也未在干净 VM 验证 |
 
 ## 已知偏差（当前实现）
 
@@ -117,7 +119,7 @@ powershell -ExecutionPolicy Bypass -File tools/dev/Check-Environment.ps1   # 环
 powershell -ExecutionPolicy Bypass -File tools/dev/Test-Services.ps1      # .NET 构建 + C# 测试 + Python 测试
 powershell -ExecutionPolicy Bypass -File tools/phase0/Probe-WordCom.ps1    # COM 真机探测（PowerShell 宿主）
 powershell -ExecutionPolicy Bypass -File installer/Install.ps1 -WhatIf     # 安装预演
-powershell -ExecutionPolicy Bypass -File installer/Build-Package.ps1      # 打包（本次 docs 对账未运行）
+powershell -ExecutionPolicy Bypass -File installer/Build-Package.ps1      # 打包（2026-12-26 已本地构建 0.2.0 候选；不会 push/tag）
 ```
 
 ## 历史记录

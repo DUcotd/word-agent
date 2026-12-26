@@ -113,7 +113,7 @@ function makeDeps(overrides: Partial<AppControllerDeps> = {}): AppControllerDeps
     createPlaceholderSession,
     describeOfficeConnectionIssue,
     probeOfficeRequirementSets: vi.fn(() => ({})),
-    buildCapabilityMatrix: vi.fn(() => ({ version: "0.1.0", capabilities: [] }) as unknown as CapabilityMatrix),
+    buildCapabilityMatrix: vi.fn(() => ({ probeVersion: "0.1.0", capabilities: [] }) as unknown as CapabilityMatrix),
     toHostDiagnostics,
     probeWordChannel: vi.fn(async () => ({ ok: true, code: "" })),
     describeIndexFailure: vi.fn((_error: Error, _channel: { ok: boolean; code: string }) => "可操作的建议"),
@@ -241,7 +241,7 @@ describe("启动控制器：设置读取与宿主初始化", () => {
 
   it("能力矩阵：Word 宿主探测要求集并写入；非 Word 宿主跳过", async () => {
     const requirementSets = { WordApi: { supported: true, version: "1.1" } };
-    const matrix = { version: "0.1.0", capabilities: [] } as unknown as CapabilityMatrix;
+    const matrix = { probeVersion: "0.1.0", capabilities: [] } as unknown as CapabilityMatrix;
     const deps = makeDeps({
       probeOfficeRequirementSets: vi.fn(() => requirementSets),
       buildCapabilityMatrix: vi.fn(() => matrix),

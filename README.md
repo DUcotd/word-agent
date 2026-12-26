@@ -160,14 +160,14 @@ pdf-analyzer（PyInstaller onefile）；打包后的本地服务与加载项 HTT
 
 ## 当前状态
 
-- 代码版本仍为 **0.1.0**；**0.2.0 是未发布草稿**（版本号、tag 与最终发布说明由 Lead 收口，不在此处预填）。
+- 产品版本为 **0.2.0**（本地发布候选，**未发布**）：根与 workspace 包清单、`apps/addin/manifest.xml`、.NET 项目、Word Bridge `/health`、Gateway 与 PDF Analyzer 的版本常量已统一；未打 tag、未 push、未发布。诊断/基准报告的 `schemaVersion`（1.0）与诊断探针 `probeVersion`（0.1.0）是结构/探针版本，不随产品版本递增；详见 [RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md)。
 - M1 文档指纹 `doc-fp-v1`：TS 与 C# 共用测试向量；真实 Word 任务窗格与诊断报告已跑通，
   但跨端指纹对拍因 .NET Bridge 的 ROT 枚举在受限会话看不到 Word 会话而不可用（已知限制）。
 - M2 共享内核 `@word-agent/engine`：吸收编排、计划、策略、对话、执行与 Skills；删除旧 `extensions`/`rules` 与死代码。
 - M3：UI 编排迁入 `apps/addin/src/controllers/` 与 `hooks/`，组件只渲染并调用 controller；新增 DOM 行为测试。
-- M4：Host 健康端口文件（`bridge.port`）、`Degraded` 语义、安装布局托管 gateway 与加载项静态/代理服务、自动重启日志句柄修复、COM 部分写入/超时回滚、1-based 段落索引、诊断健康门控与文档对账已落地并有定向测试（Host 18、`serve-addin` 10、COM 新测试通过）；**整链、真实安装脚本、干净 VM 与真实桌面 Word 验收由 Lead 收口**，以 `RELEASE-0.2.0.md` 为准。
+- M4：Host 健康端口文件（`bridge.port`）、`Degraded` 语义、安装布局托管 gateway 与加载项静态/代理服务、自动重启日志句柄修复、COM 部分写入/超时回滚、1-based 段落索引、诊断健康门控与文档对账已落地，并通过完整工作区测试与 `Test-Services.ps1` 整跑（数量以命令输出为准，记录见 `RELEASE-0.2.0.md`）；真实安装脚本、干净 VM 与真实桌面 Word 验收仍未完成，以 `RELEASE-0.2.0.md` 为准。
 - **未验证、不得视为通过**：benchmark 26 个用例全部跳过（0/26 已执行，结论 `unverified`）；
-  干净 VM 上的真实安装/卸载未执行；M2 计划批准/执行/撤销未在本轮真实 Word 会话中演练；未 push、未打 tag。
+  干净 VM 上的真实安装/卸载未执行；M2 计划批准/执行/撤销未在真实 Word 会话中演练；M1 跨端指纹对拍因 Bridge ROT 枚举为空不可用；未打 tag、未 push、未发布。
 
 代码规模用 `pnpm count` 现算；测试数量用 `pnpm verify` / `Test-Services.ps1` 的输出为准，本文不再手填会过期的合计。
 
@@ -179,7 +179,7 @@ pdf-analyzer（PyInstaller onefile）；打包后的本地服务与加载项 HTT
 | [docs/engineering/ENVIRONMENT.md](docs/engineering/ENVIRONMENT.md) | **必读**：本机环境约束与路径/解释器覆盖方式 |
 | [docs/engineering/MODEL-SETUP.md](docs/engineering/MODEL-SETUP.md) | 模型接入：已配置服务、能力实测、换模型 |
 | [docs/engineering/TESTING.md](docs/engineering/TESTING.md) | 测试与验证：怎么跑、验证过什么、哪些还没验证 |
-| [docs/engineering/RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md) | 0.2.0 发布说明草稿与发布验证状态表 |
+| [docs/engineering/RELEASE-0.2.0.md](docs/engineering/RELEASE-0.2.0.md) | 0.2.0 发布说明（本地发布候选）与发布验证状态表 |
 | [docs/engineering/FINGERPRINT-CONTRACT.md](docs/engineering/FINGERPRINT-CONTRACT.md) | `doc-fp-v1` 文档指纹契约（TS/C# 共用） |
 | [docs/engineering/M2-KERNEL-API.md](docs/engineering/M2-KERNEL-API.md) | M2 共享内核 API 与 addin 接线说明 |
 | [docs/engineering/INTERFACES.md](docs/engineering/INTERFACES.md) | 当前模块接口与契约地图（指向各权威文档与源码入口） |
@@ -187,7 +187,7 @@ pdf-analyzer（PyInstaller onefile）；打包后的本地服务与加载项 HTT
 | [docs/engineering/PHASE-PLAN.md](docs/engineering/PHASE-PLAN.md) | Phase 0–6 交付状态对账（已按 M1–M4 重构更新） |
 | [development-plan.md](development-plan.md) | 早期总体开发计划（历史基线；当前架构以 README / M2-KERNEL-API 为准） |
 | [PROGRESS.md](PROGRESS.md) | 当前进度摘要、真机已验证事实、待验证清单与历次修复记录 |
-| [CHANGELOG.md](CHANGELOG.md) | 变更记录（0.2.0 草稿见顶部） |
+| [CHANGELOG.md](CHANGELOG.md) | 变更记录（0.2.0 本地发布候选见顶部） |
 | [docs/phase-0-report.md](docs/phase-0-report.md) | Phase 0 真机验证报告（历史证据，含实测数据） |
 | [installer/security/SECURITY-CHECKLIST.md](installer/security/SECURITY-CHECKLIST.md) | 安全自查清单（按当前代码位置更新） |
 | [AGENTS.md](AGENTS.md) | 贡献指南：结构、构建、风格、提交约定 |

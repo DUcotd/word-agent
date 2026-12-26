@@ -5,6 +5,7 @@
 > 所有响应为 JSON，字段名 **camelCase**，与 `packages/protocol/src/events.ts` 一致。
 >
 > 状态目录可能回退到 `WORDAGENT_STATE_DIR` 或 `%TEMP%\WordAgent`，以 `/health` 的 `stateDirectory` 为准。
+> `/health` 的 `version` 字段是**产品版本**（0.2.0）；诊断/基准报告的 `schemaVersion`（1.0）与诊断探针 `probeVersion`（0.1.0）是各自独立的结构/探针版本，不随产品版本递增（见 [RELEASE-0.2.0.md](RELEASE-0.2.0.md)）。
 > **段落索引入参约定（M4 起）**：`/doc/measure`、`/doc/format` 的 `paragraphIndex` / `paragraphIndexes` 是 **1-based**
 > （Word `Paragraphs.Item(index)`，范围 `1..Count`）；任务窗格锚点 `p_N` 是 **0-based**。addin 客户端发请求时 `+1`，
 > 读回 `/doc/measure`、`/doc/omath` 的 `paragraphIndex` 时 `-1`；`/doc/omath` 结果里的 `paragraphIndex` 同样是 1-based。
@@ -23,7 +24,7 @@
 ### GET /health → `BridgeHealth`
 
 ```json
-{ "ok": true, "version": "0.1.0", "wordVersion": "16.0", "wordBuild": "16.0.20326.20318",
+{ "ok": true, "version": "0.2.0", "wordVersion": "16.0", "wordBuild": "16.0.20326.20318",
   "staThread": true, "uptimeMs": 12345, "documentCount": 2 }
 ```
 
@@ -147,7 +148,7 @@ addin 客户端对 layout 写入的每个 `p_N` 发送 `paragraphIndex = N + 1`�
 ### GET /health
 
 ```json
-{ "ok": true, "version": "0.1.0", "pymupdfVersion": "1.28.6" }
+{ "ok": true, "version": "0.2.0", "pymupdfVersion": "1.28.6" }
 ```
 
 ### POST /analyze
@@ -194,5 +195,5 @@ addin 客户端对 layout 写入的每个 `p_N` 发送 `paragraphIndex = N + 1`�
 见 `docs/engineering/INTERFACES.md` 第 6 节。健康检查：
 
 ```json
-{ "ok": true, "version": "0.1.0", "uptimeMs": 1234, "providers": 2 }
+{ "ok": true, "version": "0.2.0", "uptimeMs": 1234, "providers": 2 }
 ```

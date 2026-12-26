@@ -13,7 +13,7 @@ import { BridgeClient } from "./client.js";
 function healthPayload(overrides: Record<string, unknown> = {}) {
   return {
     ok: true,
-    version: "0.1.0",
+    version: "0.2.0",
     wordVersion: "16.0",
     wordBuild: "20326.20318",
     staThread: true,

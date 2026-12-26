@@ -42,7 +42,7 @@ const CASES = [
     guard: "src/devDocs.test.ts",
     label: "用户文档：工具数量写错",
     file: "docs/engineering/HOW-TO-USE.md",
-    mutate: (t) => t.replace(/27 个工具/g, "31 个工具"),
+    mutate: (t) => t.replace(/\d+ 个工具/, "31 个工具"),
   },
   {
     guard: "src/agent/silentCatch.test.ts",

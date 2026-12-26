@@ -173,7 +173,7 @@ function makeAppDeps(overrides: Partial<AppControllerDeps> = {}): Partial<AppCon
       new DocumentSessionTracker(createPlaceholderSession({ fullName: BASE_HOST.fullName, readOnly: BASE_HOST.readOnly })),
     ),
     probeOfficeRequirementSets: vi.fn(() => ({})),
-    buildCapabilityMatrix: vi.fn(() => ({ version: "0.1.0", capabilities: [] }) as unknown as CapabilityMatrix),
+    buildCapabilityMatrix: vi.fn(() => ({ probeVersion: "0.1.0", capabilities: [] }) as unknown as CapabilityMatrix),
     probeWordChannel: vi.fn(async () => ({ ok: true, code: "" })),
     describeIndexFailure: vi.fn((error: Error, _channel: { ok: boolean; code: string }) => `失败原因：${error.message}`),
     readDocumentFacts: vi.fn(() => ({ fullName: BASE_HOST.fullName, readOnly: false })),

@@ -54,7 +54,7 @@
 | Verification Engine（独立包） | ❌ 独立验证模块已删除；现为 addin 写工具逐条读回验证 + `apps/addin/src/office/ooxml.ts` 的 OOXML 片段校验 + 执行结果 warnings/verification 呈现 |
 | 语义工具 | ✅ 28 个工具规范在 `packages/tools/src/specs/`，注册表/校验在 `registry.ts`、`validate.ts`；执行分支在 `apps/addin/src/agent/toolExecutor.ts` |
 | Ask / Edit 模式 | ✅ 任务窗格运行模式；编辑模式逐份确认，Agent 模式需用户显式授权本任务 |
-| Alpha / 正式安装包 | ⚠️ `installer/Build-Package.ps1` 可产出安装包；0.2.0 未打包、未 bump、未 tag |
+| Alpha / 正式安装包 | ⚠️ `installer/Build-Package.ps1` 可产出安装包；产品版本已 bump 至 0.2.0 并本地构建 `dist-package/` 与 `dist-package-0.2.0.zip`（2026-12-26，exit 0；未发布、未 tag；未在干净 VM 安装验证，详见 [RELEASE-0.2.0.md](RELEASE-0.2.0.md)） |
 
 ## Phase 3 高级文档编辑
 
@@ -95,7 +95,7 @@
 | 服务打包 | ✅ `Build-Package.ps1` 路线：Node SEA、.NET self-contained、PyInstaller onefile；实际产物与体积以构建输出为准 |
 | 安全加固 | ⚠️ token/ACL/日志脱敏/路径守卫已完成；Credential Manager/DPAPI、请求签名、代码签名未做；快照密钥为 scrypt 派生 |
 | Skills / 记忆 / MCP | ⚠️ 内置 Markdown Skills 迁入 `packages/engine/skills/`（随提示注入，无外部导入/签名/权限清单）；SQLite 记忆与 MCP 未实现 |
-| Beta 发布与回滚 | ⚠️ 0.2.0 为未发布草稿；未 bump 版本、未 tag、未 push；回滚靠撤销/重做与安装 journal |
+| Beta 发布与回滚 | ⚠️ 0.2.0 为本地发布候选（版本已 bump 至 0.2.0、本地构建候选包）；未 tag、未 push、未发布；回滚靠撤销/重做与安装 journal |
 
 ---
 
