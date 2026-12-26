@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SecretStore } from "../src/providers/secrets.ts";
-import { ProviderStore } from "../src/providers/store.ts";
+import { ProviderStore, isPrivateHost } from "../src/providers/store.ts";
 import { probeProvider } from "../src/providers/probe.ts";
 import { OpenAiCompatibleClient } from "../src/providers/openaiClient.ts";
 import { providerInputSchema } from "../src/providers/types.ts";
@@ -408,6 +408,20 @@ describe("ProviderStore：isLocal 只由地址决定", () => {
     }
   });
 
+  it("以 fc/fd 开头的公网域名不会被当成 IPv6 私有地址", () => {
+    // 只有真正含冒号的 IPv6 字面量才做 ULA/link-local 前缀判断。
+    for (const url of ["https://fdic.gov/v1", "https://fc.example.com/v1", "https://fd-cdn.example/v1"]) {
+      expect(isPrivateHost(url), url).toBe(false);
+    }
+    expect(isPrivateHost("http://[fd00::1]:8080/v1")).toBe(true);
+    expect(isPrivateHost("http://[fc00::1]:8080/v1")).toBe(true);
+    expect(isPrivateHost("http://[fe80::1]:8080/v1")).toBe(true);
+    expect(isPrivateHost("http://[::1]:8080/v1")).toBe(true);
+    expect(isPrivateHost("http://[2001:db8::1]:8080/v1")).toBe(false);
+    expect(isPrivateHost("https://api.example.com/v1")).toBe(false);
+    expect(isPrivateHost("http://192.168.1.50:8080/v1")).toBe(true);
+  });
+
   it("局域网私有网段允许显式声明为本地", async () => {
     const { dir, providers } = await makeStores();
     try {
@@ -475,4 +489,3 @@ describe("ProviderStore：isLocal 只由地址决定", () => {
     }
   });
 });
-

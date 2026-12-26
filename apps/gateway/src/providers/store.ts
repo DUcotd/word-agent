@@ -245,11 +245,14 @@ export function isPrivateHost(baseUrl: string): boolean {
   try {
     const host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
     if (host === "localhost") return true;
-    const parts = host.split(".").map((part) => Number.parseInt(part, 10));
-    if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) {
-      // IPv6 回环 / 链路本地
-      return host === "::1" || host.startsWith("fe80:") || host.startsWith("fc") || host.startsWith("fd");
+    // IPv6 字面量必须真的含冒号；不能按 fc/fd 前缀判断普通域名——
+    // 否则 https://fdic.gov、https://fc.example.com 会被误判为私有网段，
+    // 允许声明 isLocal=true 而绕过数据外发确认。
+    if (host.includes(":")) {
+      return host === "::1" || host === "::" || host.startsWith("fe80:") || /^f[cd][0-9a-f]{2}:/i.test(host);
     }
+    const parts = host.split(".").map((part) => Number.parseInt(part, 10));
+    if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return false;
     const [a, b] = parts as [number, number, number, number];
     if (a === 10) return true;
     if (a === 127) return true;
